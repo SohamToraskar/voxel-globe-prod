@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { readFileSync } from 'node:fs';
 import express, { type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -23,6 +24,16 @@ import {
 
 const PORT = Number(process.env.PORT ?? 3001);
 const XP_PER_BADGE = 150;
+const API_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8')) as {
+      version?: string;
+    };
+    return pkg.version ?? '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 
 const ALLOWED_XP_SOURCES: Record<string, { maxXp: number; dailyCap?: number }> = {
   forum_post: { maxXp: 25, dailyCap: 100 },
@@ -304,6 +315,7 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     res.json({
       ok: true,
       service: 'voxelglobe-api',
+      version: API_VERSION,
       uptimeSec: Math.floor(process.uptime()),
       stats: {
         explorers: Number(dbCheck.rows[0]?.users ?? 0),

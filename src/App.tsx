@@ -21,6 +21,7 @@ import {
 } from './api/client';
 import { publishTelemetry } from './engine/telemetryStore';
 import { TelemetryReadout } from './components/TelemetryReadout';
+import { VersionBadge } from './components/VersionBadge';
 import { getRealtimeSolarSubpoint } from './engine/solarPosition';
 import { getWorldGeographyData } from './data/worldGeography';
 import { FEATURED_COUNTRY_IDS } from './data/countriesMeta';
@@ -719,6 +720,9 @@ export const App: React.FC = () => {
 
       {/* Live Lat / Lon + camera altitude readout */}
       {activeTab === 'explore' && !inspect3DMonument && <TelemetryReadout />}
+
+      {/* Subtle App Version Badge (bottom-right) */}
+      {activeTab === 'explore' && !inspect3DMonument && <VersionBadge />}
 
       {/* Top Glass Navigation Bar */}
       <TopNavBar
