@@ -1,0 +1,24 @@
+[Unit]
+Description=Voxel Globe API Server
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/voxelglobe-api
+EnvironmentFile=/opt/voxelglobe-api/.env
+ExecStart=/usr/bin/node /opt/voxelglobe-api/dist/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/voxelglobe-api
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=voxelglobe-api
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,101 @@
+name: Deploy Voxel Globe to VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install & build backend
+        run: |
+          npm --prefix server ci
+          npm --prefix server run build
+
+      - name: Configure SSH deploy key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST || '179.67.213.22' }}
+        run: |
+          if [ -z "$VPS_SSH_KEY" ]; then
+            echo "::error::Missing VPS_SSH_KEY repository secret. Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync frontend & backend to VPS and restart API
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST || '179.67.213.22' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'deploy' }}
+        run: |
+          SSH_CMD="ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+
+          rsync -az --delete -e "$SSH_CMD" \
+            dist/ "$VPS_USER@$VPS_HOST:/var/www/voxelglobe/"
+
+          rsync -az --delete -e "$SSH_CMD" \
+            --exclude 'node_modules' \
+            --exclude '.env' \
+            server/package.json \
+            server/package-lock.json \
+            server/dist \
+            "$VPS_USER@$VPS_HOST:/opt/voxelglobe-api/"
+
+          scp -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            deploy/Caddyfile \
+            deploy/voxelglobe-api.service \
+            "$VPS_USER@$VPS_HOST:/tmp/"
+
+          $SSH_CMD "$VPS_USER@$VPS_HOST" 'set -euo pipefail
+            cd /opt/voxelglobe-api
+            npm ci --omit=dev
+
+            if ! cmp -s /tmp/voxelglobe-api.service /etc/systemd/system/voxelglobe-api.service; then
+              sudo mv /tmp/voxelglobe-api.service /etc/systemd/system/voxelglobe-api.service
+              sudo chown root:root /etc/systemd/system/voxelglobe-api.service
+              sudo chmod 644 /etc/systemd/system/voxelglobe-api.service
+              sudo systemctl daemon-reload
+            else
+              rm -f /tmp/voxelglobe-api.service
+            fi
+
+            if ! cmp -s /tmp/Caddyfile /etc/caddy/Caddyfile; then
+              sudo caddy validate --config /tmp/Caddyfile
+              sudo mv /tmp/Caddyfile /etc/caddy/Caddyfile
+              sudo chown root:root /etc/caddy/Caddyfile
+              sudo chmod 644 /etc/caddy/Caddyfile
+              sudo systemctl reload caddy
+            else
+              rm -f /tmp/Caddyfile
+            fi
+
+            sudo systemctl restart voxelglobe-api
+            sleep 2
+            sudo systemctl is-active voxelglobe-api
+            curl -fsS http://127.0.0.1:3001/api/health
+          '
