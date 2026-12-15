@@ -46,7 +46,12 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          if [ "$VPS_HOST" = "179.67.213.22" ]; then
+            echo "179.67.213.22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA7oSIel/YYMJeLvUGEDBgYiRCc969iO46vPj4hvEtAm" >> ~/.ssh/known_hosts
+          else
+            ssh-keyscan -t ed25519 -T 15 -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 644 ~/.ssh/known_hosts
 
       - name: Sync frontend & backend to VPS and restart API
         env:
