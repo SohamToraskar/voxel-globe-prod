@@ -7,8 +7,11 @@
  */
 export type XpSourceId =
   | 'forum_post'
+  | 'forum_first_country_post'
   | 'forum_comment'
   | 'upvote_received'
+  | 'forum_helpful_voter'
+  | 'forum_join_community'
   | 'accepted_answer'
   | 'daily_visit'
   | 'quiz_where'
@@ -31,33 +34,52 @@ export interface XpSourceDef {
 export const XP_SOURCES: XpSourceDef[] = [
   {
     id: 'forum_post',
-    label: 'Share a discovery post',
-    description: 'Post a field note in the Explorer Community.',
+    label: 'Publish a G/ post',
+    description: 'Post a sighting, travel tip, or question (max 3 posts/day).',
     xp: 25,
-    dailyCap: 100,
+    dailyCap: 75,
+  },
+  {
+    id: 'forum_first_country_post',
+    label: 'Country Pioneer bonus',
+    description: 'Be the first explorer to post in an empty G/<Country>.',
+    xp: 40,
+    dailyCap: 200,
   },
   {
     id: 'forum_comment',
-    label: 'Comment in a thread',
-    description: 'Reply to another explorer in the forums.',
+    label: 'Reply in a thread',
+    description: 'Add a helpful comment or nested reply in any G/ thread.',
     xp: 8,
     dailyCap: 80,
-    comingSoon: true,
   },
   {
     id: 'upvote_received',
     label: 'Receive an upvote',
-    description: 'Your post or comment is upvoted by someone else.',
+    description: 'Your post or reply is upvoted by another explorer.',
     xp: 5,
     dailyCap: 150,
   },
   {
+    id: 'forum_helpful_voter',
+    label: 'Curate with upvotes',
+    description: 'Upvote quality posts & replies from fellow explorers.',
+    xp: 2,
+    dailyCap: 20,
+  },
+  {
+    id: 'forum_join_community',
+    label: 'Join a G/ community',
+    description: 'Join a country’s G/ community for the first time.',
+    xp: 10,
+    dailyCap: 50,
+  },
+  {
     id: 'accepted_answer',
-    label: 'Accepted answer',
-    description: 'Your reply is marked as the best answer.',
+    label: 'Best Answer awarded',
+    description: 'OP marks your reply as the Best Answer in a thread.',
     xp: 60,
     dailyCap: 240,
-    comingSoon: true,
   },
   {
     id: 'daily_visit',

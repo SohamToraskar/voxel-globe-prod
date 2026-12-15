@@ -1,11 +1,38 @@
-import type { CommunityPost, ExplorerUser, LeaderboardEntry } from '../types/globe';
+import type { VoxelAvatarConfig } from '../data/voxelAvatar';
+import type {
+  CommunityComment,
+  CommunityPost,
+  ExplorerProfileData,
+  ExplorerUser,
+  ForumSortMode,
+  LeaderboardEntry,
+} from '../types/globe';
 import type { XpEvent } from '../engine/xpLedger';
 import type { QuizState } from '../engine/quizStore';
+
+export interface DailyBadgeQuota {
+  day: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  todayIds?: string[];
+  resetsAt: string;
+}
+
+export interface DailyPostQuota {
+  day: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  resetsAt: string;
+}
 
 export interface SyncedProgress {
   unlockedIds: string[];
   quizState: QuizState;
   xpEvents: XpEvent[];
+  dailyBadges?: DailyBadgeQuota;
+  dailyPosts?: DailyPostQuota;
 }
 
 export interface AuthSessionResponse {
@@ -97,21 +124,78 @@ export function syncProgress(input: {
   });
 }
 
-export function fetchCommunityPosts(): Promise<{ posts: CommunityPost[] }> {
-  return apiFetch<{ posts: CommunityPost[] }>('/api/community/posts');
+export interface CommunityFeedResponse {
+  posts: CommunityPost[];
+  postCounts: Record<string, number>;
+  memberCounts: Record<string, number>;
+  joinedCountryIds: string[];
+  dailyPosts?: DailyPostQuota | null;
+}
+
+export function undoMonumentBadge(monumentId: string, questXp: number): Promise<AuthSessionResponse> {
+  return apiFetch<AuthSessionResponse>(`/api/monuments/${encodeURIComponent(monumentId)}/undo`, {
+    method: 'POST',
+    body: JSON.stringify({ questXp }),
+  });
+}
+
+export function fetchCommunityPosts(opts?: {
+  countryId?: string;
+  sort?: ForumSortMode;
+  flair?: string;
+  q?: string;
+}): Promise<CommunityFeedResponse> {
+  const params = new URLSearchParams();
+  if (opts?.countryId && opts.countryId !== 'world') params.set('countryId', opts.countryId);
+  if (opts?.sort) params.set('sort', opts.sort);
+  if (opts?.flair && opts.flair !== 'All') params.set('flair', opts.flair);
+  if (opts?.q?.trim()) params.set('q', opts.q.trim());
+  const qs = params.toString();
+  return apiFetch<CommunityFeedResponse>(`/api/community/posts${qs ? `?${qs}` : ''}`);
 }
 
 export function createCommunityPost(input: {
-  monumentId: string;
-  monumentName: string;
+  countryId: string;
+  communitySlug: string;
   countryFlag: string;
   countryName: string;
-  badgeEarned: string;
+  title: string;
+  flair: string;
   note: string;
-}): Promise<{ post: CommunityPost; xpGranted: number }> {
-  return apiFetch<{ post: CommunityPost; xpGranted: number }>('/api/community/posts', {
+  monumentId?: string;
+  monumentName?: string;
+  badgeEarned?: string;
+}): Promise<{ post: CommunityPost; xpGranted: number; pioneerBonus: number; dailyPosts?: DailyPostQuota }> {
+  return apiFetch<{ post: CommunityPost; xpGranted: number; pioneerBonus: number; dailyPosts?: DailyPostQuota }>(
+    '/api/community/posts',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function voteCommunityPost(
+  postId: string,
+  value: -1 | 0 | 1
+): Promise<{
+  postId: string;
+  score: number;
+  userVote: -1 | 0 | 1;
+  likes: number;
+  liked: boolean;
+  voterXpGranted?: number;
+}> {
+  return apiFetch<{
+    postId: string;
+    score: number;
+    userVote: -1 | 0 | 1;
+    likes: number;
+    liked: boolean;
+    voterXpGranted?: number;
+  }>(`/api/community/posts/${postId}/vote`, {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ value }),
   });
 }
 
@@ -124,6 +208,112 @@ export function toggleCommunityPostLike(postId: string): Promise<{ postId: strin
 export function deleteCommunityPost(postId: string): Promise<{ ok: boolean; id: string }> {
   return apiFetch<{ ok: boolean; id: string }>(`/api/community/posts/${postId}`, {
     method: 'DELETE',
+  });
+}
+
+export function fetchCommunityPostById(postId: string): Promise<{ post: CommunityPost }> {
+  return apiFetch<{ post: CommunityPost }>(`/api/community/posts/${encodeURIComponent(postId)}`);
+}
+
+export function updateCommunityPost(
+  postId: string,
+  input: { title: string; flair: string; note: string }
+): Promise<{ post: { id: string; title: string; flair: string; note: string; editedAt: string } }> {
+  return apiFetch<{ post: { id: string; title: string; flair: string; note: string; editedAt: string } }>(
+    `/api/community/posts/${postId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function fetchPostComments(
+  postId: string
+): Promise<{ comments: CommunityComment[]; acceptedCommentId: string | null }> {
+  return apiFetch<{ comments: CommunityComment[]; acceptedCommentId: string | null }>(
+    `/api/community/posts/${postId}/comments`
+  );
+}
+
+export function createPostComment(
+  postId: string,
+  input: { body: string; parentId?: string | null }
+): Promise<{ comment: CommunityComment; xpGranted: number }> {
+  return apiFetch<{ comment: CommunityComment; xpGranted: number }>(`/api/community/posts/${postId}/comments`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function voteComment(
+  commentId: string,
+  value: -1 | 0 | 1
+): Promise<{ commentId: string; score: number; userVote: -1 | 0 | 1; voterXpGranted?: number }> {
+  return apiFetch<{ commentId: string; score: number; userVote: -1 | 0 | 1; voterXpGranted?: number }>(
+    `/api/community/comments/${commentId}/vote`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ value }),
+    }
+  );
+}
+
+export function updateComment(
+  commentId: string,
+  body: string
+): Promise<{ comment: { id: string; body: string; editedAt: string } }> {
+  return apiFetch<{ comment: { id: string; body: string; editedAt: string } }>(
+    `/api/community/comments/${commentId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ body }),
+    }
+  );
+}
+
+export function deleteComment(commentId: string): Promise<{ ok: boolean; id: string; softDeleted: boolean }> {
+  return apiFetch<{ ok: boolean; id: string; softDeleted: boolean }>(`/api/community/comments/${commentId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function acceptBestAnswer(
+  postId: string,
+  commentId: string
+): Promise<{ postId: string; acceptedCommentId: string | null; xpGrantedToAuthor: number }> {
+  return apiFetch<{ postId: string; acceptedCommentId: string | null; xpGrantedToAuthor: number }>(
+    `/api/community/posts/${postId}/accept/${commentId}`,
+    { method: 'POST' }
+  );
+}
+
+export function toggleCommunityMembership(
+  countryId: string
+): Promise<{ countryId: string; joined: boolean; memberCount: number; xpGranted?: number }> {
+  return apiFetch<{ countryId: string; joined: boolean; memberCount: number; xpGranted?: number }>(
+    `/api/community/memberships/${countryId}`,
+    { method: 'POST' }
+  );
+}
+
+export function fetchExplorerProfile(usernameOrHandle: string): Promise<{ profile: ExplorerProfileData }> {
+  const clean = encodeURIComponent(usernameOrHandle.trim().replace(/^@/, ''));
+  return apiFetch<{ profile: ExplorerProfileData }>(`/api/users/${clean}`);
+}
+
+export function updateExplorerProfile(input: {
+  username?: string;
+  displayName?: string;
+  bio?: string;
+  homeFlag?: string;
+  avatarColor?: string;
+  avatarConfig?: VoxelAvatarConfig;
+  completeOnboarding?: boolean;
+}): Promise<AuthSessionResponse> {
+  return apiFetch<AuthSessionResponse>('/api/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
   });
 }
 

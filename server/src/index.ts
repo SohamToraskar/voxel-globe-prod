@@ -25,6 +25,59 @@ import {
 
 const PORT = Number(process.env.PORT ?? 3001);
 const XP_PER_BADGE = 150;
+const DAILY_BADGE_LIMIT = 10;
+const MAX_POSTS_PER_DAY = 3;
+
+const CLIENT_SYNCABLE_XP_SOURCES = new Set([
+  'quiz_where',
+  'quiz_silhouette',
+  'quiz_flags',
+  'quiz_achievement',
+]);
+
+function getTodayUtcDay(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightIso(): string {
+  const next = new Date();
+  next.setUTCHours(24, 0, 0, 0);
+  return next.toISOString();
+}
+
+function buildDailyBadgeQuota(
+  storedDay: string | null | undefined,
+  storedCount: number | null | undefined,
+  storedIds?: unknown
+) {
+  const today = getTodayUtcDay();
+  const isToday = storedDay === today;
+  const used = isToday ? Math.max(0, Math.min(DAILY_BADGE_LIMIT, Number(storedCount ?? 0))) : 0;
+  const todayIds =
+    isToday && Array.isArray(storedIds)
+      ? storedIds.filter((x): x is string => typeof x === 'string')
+      : [];
+  return {
+    day: today,
+    used,
+    limit: DAILY_BADGE_LIMIT,
+    remaining: Math.max(0, DAILY_BADGE_LIMIT - used),
+    todayIds,
+    resetsAt: getNextUtcMidnightIso(),
+  };
+}
+
+function buildDailyPostQuota(storedDay: string | null | undefined, storedCount: number | null | undefined) {
+  const today = getTodayUtcDay();
+  const used = storedDay === today ? Math.max(0, Math.min(MAX_POSTS_PER_DAY, Number(storedCount ?? 0))) : 0;
+  return {
+    day: today,
+    used,
+    limit: MAX_POSTS_PER_DAY,
+    remaining: Math.max(0, MAX_POSTS_PER_DAY - used),
+    resetsAt: getNextUtcMidnightIso(),
+  };
+}
 const API_VERSION = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8')) as {
@@ -37,9 +90,12 @@ const API_VERSION = (() => {
 })();
 
 const ALLOWED_XP_SOURCES: Record<string, { maxXp: number; dailyCap?: number }> = {
-  forum_post: { maxXp: 25, dailyCap: 100 },
+  forum_post: { maxXp: 25, dailyCap: 75 },
+  forum_first_country_post: { maxXp: 40, dailyCap: 200 },
   forum_comment: { maxXp: 8, dailyCap: 80 },
   upvote_received: { maxXp: 5, dailyCap: 150 },
+  forum_helpful_voter: { maxXp: 2, dailyCap: 20 },
+  forum_join_community: { maxXp: 10, dailyCap: 50 },
   accepted_answer: { maxXp: 60, dailyCap: 240 },
   daily_visit: { maxXp: 10, dailyCap: 10 },
   quiz_where: { maxXp: 150, dailyCap: 450 },
@@ -47,6 +103,117 @@ const ALLOWED_XP_SOURCES: Record<string, { maxXp: number; dailyCap?: number }> =
   quiz_flags: { maxXp: 150, dailyCap: 450 },
   quiz_achievement: { maxXp: 100 },
 };
+
+const AMBASSADOR_PROFILES: Record<
+  string,
+  {
+    displayName: string;
+    homeFlag: string;
+    bio: string;
+    avatarColor: string;
+    unlockedCount: number;
+    baseXp: number;
+    joinedCommunities: string[];
+  }
+> = {
+  mayavoxels: {
+    displayName: 'Maya Lin',
+    homeFlag: '🇸🇬',
+    bio: 'Architectural photographer & night-lighting hunter exploring every temple, dome, and skyline in 3D voxels.',
+    avatarColor: '#38bdf8',
+    unlockedCount: 68,
+    baseXp: 12450,
+    joinedCommunities: ['356', '392', '702', '250'],
+  },
+  lucas_carto: {
+    displayName: 'Lucas Moreau',
+    homeFlag: '🇫🇷',
+    bio: 'Speed-running continental quests and mapping the fastest neighbor-carousel routes across Europe & the Mediterranean.',
+    avatarColor: '#f59e0b',
+    unlockedCount: 54,
+    baseXp: 9840,
+    joinedCommunities: ['250', '380', '300', '724'],
+  },
+  kenji3d: {
+    displayName: 'Kenji Sato',
+    homeFlag: '🇯🇵',
+    bio: 'Voxel builder & audio-guide completionist. Always zooming in on Kyoto shrines, castles, and twilight terminators.',
+    avatarColor: '#f43f5e',
+    unlockedCount: 61,
+    baseXp: 11220,
+    joinedCommunities: ['392', '356', '410', '158'],
+  },
+  elenaworld: {
+    displayName: 'Elena Vance',
+    homeFlag: '🇵🇪',
+    bio: 'Mountain peaks, ancient citadels, and Andean ridges. Collecting every UNESCO wonder one voxel block at a time.',
+    avatarColor: '#a855f7',
+    unlockedCount: 49,
+    baseXp: 8910,
+    joinedCommunities: ['604', '076', '152', '032'],
+  },
+};
+
+const AVATAR_BG_IDS = ['space', 'aurora', 'sunset', 'emerald', 'violet', 'gold', 'arctic', 'volcanic', 'midnight', 'sky'] as const;
+const AVATAR_SKIN_IDS = ['porcelain', 'peach', 'warm', 'tan', 'chestnut', 'espresso'] as const;
+const AVATAR_HAIR_IDS = ['spiky', 'bob', 'curly', 'explorerHat', 'astronaut', 'crown', 'beanie', 'cap', 'long', 'headband'] as const;
+const AVATAR_EYE_IDS = ['classic', 'happy', 'shades', 'starry', 'wink', 'glasses', 'visor'] as const;
+const AVATAR_MOUTH_IDS = ['smile', 'grin', 'smirk', 'surprised', 'mustache', 'beard'] as const;
+const AVATAR_OUTFIT_IDS = ['jacket', 'spacesuit', 'hoodie', 'vest', 'parka', 'scarf', 'jersey', 'cape'] as const;
+const AVATAR_ACCESSORY_IDS = ['none', 'compass', 'globe', 'camera', 'headphones', 'halo', 'sparkles'] as const;
+const AVATAR_HAIR_COLORS = ['#1e293b', '#5c3a21', '#b45309', '#eab308', '#e2e8f0', '#38bdf8', '#ec4899', '#8b5cf6'] as const;
+const AVATAR_OUTFIT_COLORS = ['#0284c7', '#10b981', '#f97316', '#6366f1', '#e11d48', '#f59e0b', '#334155', '#ec4899'] as const;
+
+interface ServerAvatarConfig {
+  mode: 'voxel' | 'photo';
+  bg: string;
+  skin: string;
+  hairStyle: string;
+  hairColor: string;
+  eyes: string;
+  mouth: string;
+  outfit: string;
+  outfitColor: string;
+  accessory: string;
+}
+
+function generateRandomAvatarConfig(): ServerAvatarConfig {
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
+  return {
+    mode: 'voxel',
+    bg: pick(AVATAR_BG_IDS),
+    skin: pick(AVATAR_SKIN_IDS),
+    hairStyle: pick(AVATAR_HAIR_IDS),
+    hairColor: pick(AVATAR_HAIR_COLORS),
+    eyes: pick(AVATAR_EYE_IDS),
+    mouth: pick(AVATAR_MOUTH_IDS),
+    outfit: pick(AVATAR_OUTFIT_IDS),
+    outfitColor: pick(AVATAR_OUTFIT_COLORS),
+    accessory: pick(AVATAR_ACCESSORY_IDS),
+  };
+}
+
+function sanitizeAvatarConfig(raw: unknown): ServerAvatarConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const pickValid = (val: unknown, list: readonly string[], fallback: string) =>
+    typeof val === 'string' && list.includes(val) ? val : fallback;
+  const pickHex = (val: unknown, fallback: string) =>
+    typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+  const def = generateRandomAvatarConfig();
+  return {
+    mode: o.mode === 'photo' ? 'photo' : 'voxel',
+    bg: pickValid(o.bg, AVATAR_BG_IDS, def.bg),
+    skin: pickValid(o.skin, AVATAR_SKIN_IDS, def.skin),
+    hairStyle: pickValid(o.hairStyle, AVATAR_HAIR_IDS, def.hairStyle),
+    hairColor: pickHex(o.hairColor, def.hairColor),
+    eyes: pickValid(o.eyes, AVATAR_EYE_IDS, def.eyes),
+    mouth: pickValid(o.mouth, AVATAR_MOUTH_IDS, def.mouth),
+    outfit: pickValid(o.outfit, AVATAR_OUTFIT_IDS, def.outfit),
+    outfitColor: pickHex(o.outfitColor, def.outfitColor),
+    accessory: pickValid(o.accessory, AVATAR_ACCESSORY_IDS, def.accessory),
+  };
+}
 
 const AVATAR_COLORS = [
   '#38bdf8',
@@ -263,8 +430,16 @@ async function loadUserProgressPayload(userId: string) {
     email: string;
     avatar_color: string;
     avatar_url: string | null;
+    avatar_config: ServerAvatarConfig | null;
     google_id: string | null;
     home_flag: string;
+    bio: string;
+    onboarding_completed: boolean;
+    daily_badge_day: string;
+    daily_badge_count: number;
+    daily_badge_ids: string[];
+    daily_post_day: string;
+    daily_post_count: number;
     unlocked_monuments: string[];
     quiz_state: QuizStatePayload;
     quest_xp: number;
@@ -273,14 +448,26 @@ async function loadUserProgressPayload(userId: string) {
     unlocked_count: number;
     created_at: Date;
   }>(
-    `SELECT id, username, display_name, email, avatar_color, avatar_url, google_id, home_flag,
-            unlocked_monuments, quiz_state, quest_xp, extra_xp, total_xp,
-            unlocked_count, created_at
+    `SELECT id, username, display_name, email, avatar_color, avatar_url, avatar_config, google_id,
+            home_flag, bio, onboarding_completed, daily_badge_day, daily_badge_count, daily_badge_ids,
+            daily_post_day, daily_post_count,
+            unlocked_monuments, quiz_state, quest_xp, extra_xp,
+            total_xp, unlocked_count, created_at
      FROM users WHERE id = $1`,
     [userId]
   );
   const user = userRes.rows[0];
   if (!user) return null;
+
+  // Auto-assign a persistent random Voxel Avatar if this user doesn't have one yet
+  let avatarConfig = user.avatar_config;
+  if (!avatarConfig) {
+    avatarConfig = generateRandomAvatarConfig();
+    await pool.query(`UPDATE users SET avatar_config = $2::jsonb WHERE id = $1`, [
+      userId,
+      JSON.stringify(avatarConfig),
+    ]);
+  }
 
   const eventsRes = await pool.query<{
     event_key: string;
@@ -311,8 +498,11 @@ async function loadUserProgressPayload(userId: string) {
       email: user.email,
       avatarColor: user.avatar_color,
       avatarUrl: user.avatar_url,
+      avatarConfig,
       hasGoogle: Boolean(user.google_id),
       homeFlag: user.home_flag,
+      bio: user.bio ?? '',
+      onboardingCompleted: Boolean(user.onboarding_completed),
       initials: makeInitials(user.display_name, user.username),
       totalXp: user.total_xp,
       unlockedCount: user.unlocked_count,
@@ -322,6 +512,8 @@ async function loadUserProgressPayload(userId: string) {
     progress: {
       unlockedIds: Array.isArray(user.unlocked_monuments) ? user.unlocked_monuments : ['eiffel-tower'],
       quizState: user.quiz_state ?? EMPTY_QUIZ_STATE,
+      dailyBadges: buildDailyBadgeQuota(user.daily_badge_day, user.daily_badge_count, user.daily_badge_ids),
+      dailyPosts: buildDailyPostQuota(user.daily_post_day, user.daily_post_count),
       xpEvents: eventsRes.rows.map((e) => ({
         key: e.event_key,
         source: e.source,
@@ -594,14 +786,15 @@ app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Resp
           [userId, googleId, avatarUrl]
         );
       } else {
-        // 3. Auto-provision new Explorer Passport for this Google account
+        // 3. Auto-provision new Explorer Passport for this Google account with a random Voxel Avatar
         const username = await generateUniqueUsername(displayName, email);
         const avatarColor = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+        const avatarConfig = generateRandomAvatarConfig();
         const inserted = await pool.query<{ id: string }>(
-          `INSERT INTO users (username, display_name, email, password_hash, google_id, avatar_url, avatar_color, home_flag)
-           VALUES ($1, $2, $3, NULL, $4, $5, $6, '🌍')
+          `INSERT INTO users (username, display_name, email, password_hash, google_id, avatar_url, avatar_color, avatar_config, home_flag, onboarding_completed)
+           VALUES ($1, $2, $3, NULL, $4, $5, $6, $7::jsonb, '🌍', FALSE)
            RETURNING id`,
-          [username, displayName, email, googleId, avatarUrl, avatarColor]
+          [username, displayName, email, googleId, avatarUrl, avatarColor, JSON.stringify(avatarConfig)]
         );
         userId = inserted.rows[0].id;
       }
@@ -659,11 +852,12 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
       return;
     }
 
+    const avatarConfig = generateRandomAvatarConfig();
     const insert = await pool.query<{ id: string }>(
-      `INSERT INTO users (username, display_name, email, password_hash, avatar_color, home_flag)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO users (username, display_name, email, password_hash, avatar_color, avatar_config, home_flag, onboarding_completed)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, FALSE)
        RETURNING id`,
-      [username, displayName, email, passwordHash, avatarColor, homeFlag]
+      [username, displayName, email, passwordHash, avatarColor, JSON.stringify(avatarConfig), homeFlag]
     );
     const userId = insert.rows[0].id;
 
@@ -759,13 +953,69 @@ app.patch('/api/auth/profile', requireAuth, async (req: Request, res: Response) 
       res.status(400).json({ error: 'Display name must be 1–40 characters.' });
       return;
     }
+
+    let nextUsername = req.user!.username;
+    if (req.body?.username !== undefined) {
+      const cleaned = sanitizeUsername(req.body.username);
+      if (!cleaned) {
+        res.status(400).json({ error: 'Username must be 3–24 characters (letters, numbers, underscores).' });
+        return;
+      }
+      if (cleaned !== req.user!.username) {
+        const conflict = await pool.query<{ id: string }>(
+          `SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1`,
+          [cleaned, userId]
+        );
+        if (conflict.rows[0]) {
+          res.status(409).json({ error: 'That username is already taken. Try another one!' });
+          return;
+        }
+        nextUsername = cleaned;
+      }
+    }
+
     const avatarColor = req.body?.avatarColor !== undefined ? sanitizeColor(req.body.avatarColor) : req.user!.avatarColor;
     const homeFlag = req.body?.homeFlag !== undefined ? sanitizeFlag(req.body.homeFlag) : req.user!.homeFlag;
+    const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 240) : null;
+    const avatarConfig = req.body?.avatarConfig !== undefined ? sanitizeAvatarConfig(req.body.avatarConfig) : null;
+    const completeOnboarding = req.body?.completeOnboarding === true;
 
     await pool.query(
-      `UPDATE users SET display_name = $2, avatar_color = $3, home_flag = $4, updated_at = NOW() WHERE id = $1`,
-      [userId, displayName, avatarColor, homeFlag]
+      `UPDATE users
+       SET username = $2,
+           display_name = $3,
+           avatar_color = $4,
+           home_flag = $5,
+           bio = COALESCE($6, bio),
+           avatar_config = COALESCE($7::jsonb, avatar_config),
+           onboarding_completed = CASE WHEN $8 THEN TRUE ELSE onboarding_completed END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [
+        userId,
+        nextUsername,
+        displayName,
+        avatarColor,
+        homeFlag,
+        bio,
+        avatarConfig ? JSON.stringify(avatarConfig) : null,
+        completeOnboarding,
+      ]
     );
+
+    // Keep authored post & comment display names & handles fresh
+    const updatedInitials = makeInitials(displayName, nextUsername);
+    const updatedHandle = `@${nextUsername}`;
+    await Promise.all([
+      pool.query(
+        `UPDATE community_posts SET author_name = $2, author_handle = $3, avatar_color = $4, initials = $5 WHERE user_id = $1`,
+        [userId, displayName, updatedHandle, avatarColor, updatedInitials]
+      ),
+      pool.query(
+        `UPDATE community_comments SET author_name = $2, author_handle = $3, avatar_color = $4, initials = $5 WHERE user_id = $1 AND is_deleted = FALSE`,
+        [userId, displayName, updatedHandle, avatarColor, updatedInitials]
+      ),
+    ]);
 
     const payload = await loadUserProgressPayload(userId);
     res.json(payload);
@@ -791,7 +1041,13 @@ app.post('/api/progress/sync', requireAuth, async (req: Request, res: Response) 
       unlocked_monuments: string[];
       quiz_state: QuizStatePayload;
       quest_xp: number;
-    }>(`SELECT unlocked_monuments, quiz_state, quest_xp FROM users WHERE id = $1`, [userId]);
+      daily_badge_day: string;
+      daily_badge_count: number;
+      daily_badge_ids: string[];
+    }>(
+      `SELECT unlocked_monuments, quiz_state, quest_xp, daily_badge_day, daily_badge_count, daily_badge_ids FROM users WHERE id = $1`,
+      [userId]
+    );
 
     const current = currentRes.rows[0];
     if (!current) {
@@ -799,13 +1055,25 @@ app.post('/api/progress/sync', requireAuth, async (req: Request, res: Response) 
       return;
     }
 
-    // Union unlocked monuments
+    // Union unlocked monuments, strictly capped to DAILY_BADGE_LIMIT new badges per UTC day
+    const todayDay = getTodayUtcDay();
+    const isSameDay = current.daily_badge_day === todayDay;
+    let todayBadgeCount = isSameDay ? Math.max(0, current.daily_badge_count ?? 0) : 0;
+    const todayBadgeIds = new Set<string>(
+      isSameDay && Array.isArray(current.daily_badge_ids)
+        ? current.daily_badge_ids.filter((x): x is string => typeof x === 'string')
+        : []
+    );
     const mergedSet = new Set<string>(
       Array.isArray(current.unlocked_monuments) ? current.unlocked_monuments : ['eiffel-tower']
     );
     for (const item of clientUnlocked) {
       if (typeof item === 'string' && item.length > 0 && item.length <= 100 && /^[a-z0-9_-]+$/i.test(item)) {
+        if (mergedSet.has(item)) continue;
+        if (todayBadgeCount >= DAILY_BADGE_LIMIT) break;
         mergedSet.add(item);
+        todayBadgeIds.add(item);
+        todayBadgeCount += 1;
         if (mergedSet.size >= 5000) break;
       }
     }
@@ -814,28 +1082,21 @@ app.post('/api/progress/sync', requireAuth, async (req: Request, res: Response) 
     // Merge quiz state (keeping best scores / streaks / achievements)
     const mergedQuiz = mergeQuizState(current.quiz_state, clientQuizState);
 
-    // Insert any new XP events (idempotent via UNIQUE(user_id, event_key))
-    for (const rawEv of clientEvents.slice(-500)) {
+    // Only accept client-side quiz XP events (with server-side daily caps enforced).
+    // All forum XP (posts, comments, upvotes, pioneer, joins, best answers) is strictly server-authoritative!
+    for (const rawEv of clientEvents.slice(-200)) {
       if (!rawEv || typeof rawEv !== 'object') continue;
-      const ev = rawEv as { key?: unknown; source?: unknown; xp?: unknown; ts?: unknown };
+      const ev = rawEv as { key?: unknown; source?: unknown; xp?: unknown };
       if (typeof ev.key !== 'string' || ev.key.length < 3 || ev.key.length > 140) continue;
-      if (typeof ev.source !== 'string' || !(ev.source in ALLOWED_XP_SOURCES)) continue;
+      if (typeof ev.source !== 'string' || !CLIENT_SYNCABLE_XP_SOURCES.has(ev.source)) continue;
       const def = ALLOWED_XP_SOURCES[ev.source];
+      if (!def) continue;
       const xpVal =
         typeof ev.xp === 'number' && Number.isFinite(ev.xp)
           ? Math.max(0, Math.min(Math.floor(ev.xp), def.maxXp))
           : 0;
       if (xpVal <= 0) continue;
-      const tsVal =
-        typeof ev.ts === 'number' && Number.isFinite(ev.ts) && ev.ts > 1_600_000_000_000
-          ? Math.floor(ev.ts)
-          : Date.now();
-      await pool.query(
-        `INSERT INTO xp_events (user_id, event_key, source, xp, ts)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id, event_key) DO NOTHING`,
-        [userId, ev.key, ev.source, xpVal, tsVal]
-      );
+      await awardServerXp(userId, ev.source, ev.key, xpVal);
     }
 
     // Quest XP bounded proportionally so leaderboard stays fair
@@ -847,9 +1108,20 @@ app.post('/api/progress/sync', requireAuth, async (req: Request, res: Response) 
        SET unlocked_monuments = $2::jsonb,
            quiz_state = $3::jsonb,
            quest_xp = $4,
+           daily_badge_day = $5,
+           daily_badge_count = $6,
+           daily_badge_ids = $7::jsonb,
            updated_at = NOW()
        WHERE id = $1`,
-      [userId, JSON.stringify(mergedUnlocked), JSON.stringify(mergedQuiz), mergedQuestXp]
+      [
+        userId,
+        JSON.stringify(mergedUnlocked),
+        JSON.stringify(mergedQuiz),
+        mergedQuestXp,
+        todayDay,
+        todayBadgeCount,
+        JSON.stringify(Array.from(todayBadgeIds)),
+      ]
     );
 
     await recomputeUserTotals(userId);
@@ -861,17 +1133,167 @@ app.post('/api/progress/sync', requireAuth, async (req: Request, res: Response) 
   }
 });
 
-/* ---------------- Community Posts ---------------- */
+/* ---------------- Undo Collected Monument Badge ---------------- */
+app.post('/api/monuments/:id/undo', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const monumentId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!monumentId || monumentId.length > 100 || !/^[a-z0-9_-]+$/i.test(monumentId)) {
+      res.status(400).json({ error: 'Invalid monument ID.' });
+      return;
+    }
+
+    const currentRes = await pool.query<{
+      unlocked_monuments: string[];
+      daily_badge_day: string;
+      daily_badge_count: number;
+      daily_badge_ids: string[];
+      quest_xp: number;
+    }>(
+      `SELECT unlocked_monuments, daily_badge_day, daily_badge_count, daily_badge_ids, quest_xp
+       FROM users WHERE id = $1`,
+      [userId]
+    );
+    const current = currentRes.rows[0];
+    if (!current) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const currentList = Array.isArray(current.unlocked_monuments) ? current.unlocked_monuments : [];
+    const nextUnlocked = currentList.filter((id) => id !== monumentId);
+
+    const todayDay = getTodayUtcDay();
+    const isSameDay = current.daily_badge_day === todayDay;
+    let nextCount = isSameDay ? Math.max(0, current.daily_badge_count ?? 0) : 0;
+    const todayIds = isSameDay && Array.isArray(current.daily_badge_ids) ? [...current.daily_badge_ids] : [];
+    const idxToday = todayIds.indexOf(monumentId);
+    if (idxToday !== -1) {
+      todayIds.splice(idxToday, 1);
+      nextCount = Math.max(0, nextCount - 1);
+    }
+
+    const rawQuestXp =
+      typeof req.body?.questXp === 'number' && Number.isFinite(req.body.questXp) && req.body.questXp >= 0
+        ? Math.floor(req.body.questXp)
+        : current.quest_xp ?? 0;
+    const boundedQuestXp = Math.min(rawQuestXp, nextUnlocked.length * 1000 + 20000);
+
+    await pool.query(
+      `UPDATE users
+       SET unlocked_monuments = $2::jsonb,
+           daily_badge_day = $3,
+           daily_badge_count = $4,
+           daily_badge_ids = $5::jsonb,
+           quest_xp = $6,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId, JSON.stringify(nextUnlocked), todayDay, nextCount, JSON.stringify(todayIds), boundedQuestXp]
+    );
+
+    await recomputeUserTotals(userId);
+    const payload = await loadUserProgressPayload(userId);
+    res.json(payload);
+  } catch (err) {
+    console.error('undo monument error:', err);
+    res.status(500).json({ error: 'Could not undo badge.' });
+  }
+});
+
+/* ---------------- Community G/ Forum (Posts, Votes, Threads, Memberships) ---------------- */
+const ALLOWED_FLAIRS = new Set([
+  'Sighting',
+  'Travel Tip',
+  'Lore & History',
+  'Question',
+  'Milestone',
+  'Itinerary',
+  'General',
+]);
+
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes to edit own posts & replies
+
+const commentLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 45,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Commenting too fast. Please wait a moment before posting another reply.' },
+});
+
+function sanitizeFlair(raw: unknown): string {
+  if (typeof raw === 'string' && ALLOWED_FLAIRS.has(raw.trim())) {
+    return raw.trim();
+  }
+  return 'Sighting';
+}
+
+function sanitizeCountryId(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const t = raw.trim().toLowerCase();
+    if (t === 'world') return 'world';
+    if (/^\d{3}$/.test(t)) return t;
+  }
+  return 'world';
+}
+
+function sanitizeCommunitySlug(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const cleaned = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^g\//, '')
+      .replace(/[^a-z0-9_-]/g, '')
+      .slice(0, 48);
+    if (cleaned.length >= 2) return cleaned;
+  }
+  return 'world';
+}
+
 app.get('/api/community/posts', async (req: Request, res: Response) => {
   try {
     const viewerId = req.user?.id ?? null;
+    const rawCountryId = typeof req.query.countryId === 'string' ? req.query.countryId.trim().toLowerCase() : '';
+    const filterCountryId = /^\d{3}$/.test(rawCountryId) ? rawCountryId : null;
+    const rawSort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'hot';
+    const sort = rawSort === 'new' || rawSort === 'top' ? rawSort : 'hot';
+    const rawFlair = typeof req.query.flair === 'string' ? req.query.flair.trim() : '';
+    const filterFlair = ALLOWED_FLAIRS.has(rawFlair) ? rawFlair : null;
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+    const filterQ = rawQ.length > 0 ? `%${rawQ}%` : null;
+
+    const conditions: string[] = [];
+    const params: unknown[] = [viewerId];
+    if (filterCountryId) {
+      params.push(filterCountryId);
+      conditions.push(`p.country_id = $${params.length}`);
+    }
+    if (filterFlair) {
+      params.push(filterFlair);
+      conditions.push(`p.flair = $${params.length}`);
+    }
+    if (filterQ) {
+      params.push(filterQ);
+      const idx = params.length;
+      conditions.push(
+        `(p.title ILIKE $${idx} OR p.note ILIKE $${idx} OR p.monument_name ILIKE $${idx} OR p.country_name ILIKE $${idx} OR p.author_handle ILIKE $${idx})`
+      );
+    }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
     const rows = await pool.query<{
       id: string;
       user_id: string | null;
       author_name: string;
       author_handle: string;
       avatar_color: string;
+      avatar_url: string | null;
+      author_avatar_config: ServerAvatarConfig | null;
       initials: string;
+      country_id: string;
+      community_slug: string;
+      title: string;
+      flair: string;
       monument_id: string;
       monument_name: string;
       country_flag: string;
@@ -879,46 +1301,117 @@ app.get('/api/community/posts', async (req: Request, res: Response) => {
       badge_earned: string;
       note: string;
       seed_likes: number;
-      like_count: string;
-      liked: boolean;
+      accepted_comment_id: string | null;
+      author_xp: number | null;
+      author_badges: number | null;
+      vote_sum: string;
+      user_vote: number;
+      comment_count: string;
+      edited_at: Date | null;
       created_at: Date;
     }>(
-      `SELECT p.id, p.user_id, p.author_name, p.author_handle, p.avatar_color, p.initials,
+      `SELECT p.id, p.user_id, p.author_name, p.author_handle, p.avatar_color,
+              COALESCE(p.avatar_url, u.avatar_url) AS avatar_url,
+              u.avatar_config AS author_avatar_config, p.initials,
+              p.country_id, p.community_slug, p.title, p.flair,
               p.monument_id, p.monument_name, p.country_flag, p.country_name,
-              p.badge_earned, p.note, p.seed_likes, p.created_at,
-              (SELECT COUNT(*)::text FROM community_post_likes l WHERE l.post_id = p.id) AS like_count,
-              CASE WHEN $1::uuid IS NULL THEN FALSE
-                   ELSE EXISTS (
-                     SELECT 1 FROM community_post_likes l
-                     WHERE l.post_id = p.id AND l.user_id = $1::uuid
-                   )
-              END AS liked
+              p.badge_earned, p.note, p.seed_likes, p.accepted_comment_id, p.edited_at, p.created_at,
+              u.total_xp AS author_xp,
+              u.unlocked_count AS author_badges,
+              COALESCE((SELECT SUM(v.value) FROM community_post_votes v WHERE v.post_id = p.id), 0)::text AS vote_sum,
+              COALESCE((SELECT v.value FROM community_post_votes v WHERE v.post_id = p.id AND v.user_id = $1::uuid), 0) AS user_vote,
+              (SELECT COUNT(*)::text FROM community_comments c WHERE c.post_id = p.id AND c.is_deleted = FALSE) AS comment_count
        FROM community_posts p
+       LEFT JOIN users u ON u.id = p.user_id
+       ${whereClause}
        ORDER BY p.created_at DESC
-       LIMIT 100`,
-      [viewerId]
+       LIMIT 150`,
+      params
     );
 
-    res.json({
-      posts: rows.rows.map((p) => ({
+    const nowMs = Date.now();
+    const mapped = rows.rows.map((p) => {
+      const score = p.seed_likes + Number(p.vote_sum ?? 0);
+      const commentCount = Number(p.comment_count ?? 0);
+      const ageHours = Math.max(0, (nowMs - p.created_at.getTime()) / 3_600_000);
+      const hotScore = (score + commentCount * 1.6 + 2) / Math.pow(ageHours + 2, 1.35);
+      const cleanHandle = p.author_handle.replace(/^@/, '').toLowerCase();
+      const amb = AMBASSADOR_PROFILES[cleanHandle];
+      return {
         id: p.id,
         author: p.author_name,
         handle: p.author_handle,
         avatarColor: p.avatar_color,
+        avatarUrl: p.avatar_url,
+        avatarConfig: p.author_avatar_config ?? null,
         initials: p.initials,
+        authorXp: p.author_xp ?? amb?.baseXp ?? 150,
+        authorBadgeCount: p.author_badges ?? amb?.unlockedCount ?? 1,
+        countryId: p.country_id || 'world',
+        communitySlug: p.community_slug || 'world',
+        title: p.title || (p.monument_name ? `${p.monument_name} — Field Note` : p.note.slice(0, 80)),
+        flair: p.flair || 'Sighting',
         monumentId: p.monument_id,
         monumentName: p.monument_name,
         countryFlag: p.country_flag,
         countryName: p.country_name,
         timestamp: formatRelativeTime(p.created_at),
         createdAt: p.created_at.toISOString(),
+        editedAt: p.edited_at ? p.edited_at.toISOString() : null,
         note: p.note,
-        likes: p.seed_likes + Number(p.like_count ?? 0),
-        liked: p.liked,
+        likes: score,
+        score,
+        userVote: (p.user_vote === 1 ? 1 : p.user_vote === -1 ? -1 : 0) as -1 | 0 | 1,
+        liked: p.user_vote === 1,
+        commentCount,
+        acceptedCommentId: p.accepted_comment_id ?? null,
         badgeEarned: p.badge_earned,
         isOwner: Boolean(viewerId && p.user_id === viewerId),
-      })),
+        _hotScore: hotScore,
+        _createdMs: p.created_at.getTime(),
+      };
     });
+
+    if (sort === 'top') {
+      mapped.sort((a, b) => b.score - a.score || b._createdMs - a._createdMs);
+    } else if (sort === 'hot') {
+      mapped.sort((a, b) => b._hotScore - a._hotScore || b._createdMs - a._createdMs);
+    }
+
+    const posts = mapped.map(({ _hotScore: _h, _createdMs: _c, ...rest }) => rest);
+
+    // Aggregate post counts, member counts, and current user's daily post quota
+    const [postCountsRes, memberCountsRes, joinedRes, viewerQuotaRes] = await Promise.all([
+      pool.query<{ country_id: string; cnt: string }>(
+        `SELECT country_id, COUNT(*)::text AS cnt FROM community_posts GROUP BY country_id`
+      ),
+      pool.query<{ country_id: string; cnt: string }>(
+        `SELECT country_id, COUNT(*)::text AS cnt FROM community_memberships GROUP BY country_id`
+      ),
+      viewerId
+        ? pool.query<{ country_id: string }>(
+            `SELECT country_id FROM community_memberships WHERE user_id = $1`,
+            [viewerId]
+          )
+        : Promise.resolve({ rows: [] as { country_id: string }[] }),
+      viewerId
+        ? pool.query<{ daily_post_day: string; daily_post_count: number }>(
+            `SELECT daily_post_day, daily_post_count FROM users WHERE id = $1`,
+            [viewerId]
+          )
+        : Promise.resolve({ rows: [] as { daily_post_day: string; daily_post_count: number }[] }),
+    ]);
+
+    const postCounts: Record<string, number> = {};
+    for (const r of postCountsRes.rows) postCounts[r.country_id] = Number(r.cnt);
+    const memberCounts: Record<string, number> = {};
+    for (const r of memberCountsRes.rows) memberCounts[r.country_id] = Number(r.cnt);
+    const joinedCountryIds = joinedRes.rows.map((r) => r.country_id);
+    const dailyPosts = viewerId
+      ? buildDailyPostQuota(viewerQuotaRes.rows[0]?.daily_post_day, viewerQuotaRes.rows[0]?.daily_post_count)
+      : null;
+
+    res.json({ posts, postCounts, memberCounts, joinedCountryIds, dailyPosts });
   } catch (err) {
     console.error('list posts error:', err);
     res.status(500).json({ error: 'Could not load community posts.' });
@@ -928,31 +1421,75 @@ app.get('/api/community/posts', async (req: Request, res: Response) => {
 app.post('/api/community/posts', requireAuth, postLimiter, async (req: Request, res: Response) => {
   try {
     const user = req.user!;
-    const monumentId = typeof req.body?.monumentId === 'string' ? req.body.monumentId.trim() : '';
-    const monumentName = typeof req.body?.monumentName === 'string' ? req.body.monumentName.trim().slice(0, 120) : '';
+    const countryId = sanitizeCountryId(req.body?.countryId);
+    const communitySlug = sanitizeCommunitySlug(req.body?.communitySlug);
     const countryFlag = sanitizeFlag(req.body?.countryFlag);
-    const countryName = typeof req.body?.countryName === 'string' ? req.body.countryName.trim().slice(0, 80) : '';
-    const badgeEarned = typeof req.body?.badgeEarned === 'string' ? req.body.badgeEarned.trim().slice(0, 80) : 'Explorer';
+    const countryName =
+      typeof req.body?.countryName === 'string' && req.body.countryName.trim()
+        ? req.body.countryName.trim().slice(0, 80)
+        : 'World';
+    const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim().replace(/\s+/g, ' ') : '';
+    const flair = sanitizeFlair(req.body?.flair);
+    const monumentId = typeof req.body?.monumentId === 'string' ? req.body.monumentId.trim().slice(0, 100) : '';
+    const monumentName = typeof req.body?.monumentName === 'string' ? req.body.monumentName.trim().slice(0, 120) : '';
+    const badgeEarned = typeof req.body?.badgeEarned === 'string' ? req.body.badgeEarned.trim().slice(0, 80) : '';
     const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
 
-    if (!monumentId || !monumentName || note.length < 2 || note.length > 600) {
-      res.status(400).json({ error: 'Please select a monument and write a note (2–600 characters).' });
+    const title = rawTitle || (monumentName ? `${monumentName} — Explorer Note` : note.slice(0, 80));
+    if (title.length < 3 || title.length > 180) {
+      res.status(400).json({ error: 'Post title must be 3–180 characters.' });
       return;
+    }
+    if (note.length < 2 || note.length > 2000) {
+      res.status(400).json({ error: 'Post body must be 2–2,000 characters.' });
+      return;
+    }
+
+    // Strictly enforce MAX_POSTS_PER_DAY (3/day UTC, immune to deleting & reposting)
+    const todayDay = getTodayUtcDay();
+    const postQuotaRes = await pool.query<{ daily_post_day: string; daily_post_count: number }>(
+      `SELECT daily_post_day, daily_post_count FROM users WHERE id = $1`,
+      [user.id]
+    );
+    const prevQuota = postQuotaRes.rows[0];
+    const usedPostsToday = prevQuota?.daily_post_day === todayDay ? Math.max(0, prevQuota.daily_post_count ?? 0) : 0;
+    if (usedPostsToday >= MAX_POSTS_PER_DAY) {
+      res.status(429).json({
+        error: `Daily post limit reached (${MAX_POSTS_PER_DAY}/${MAX_POSTS_PER_DAY} posts today). You can still reply, upvote, and join discussions — new posts unlock at UTC midnight!`,
+        dailyPosts: buildDailyPostQuota(todayDay, usedPostsToday),
+      });
+      return;
+    }
+
+    // Check if this is the very first post in a country's G/ community (Pioneer Bonus!)
+    let isFirstInCountry = false;
+    if (countryId !== 'world') {
+      const existingCountRes = await pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM community_posts WHERE country_id = $1`,
+        [countryId]
+      );
+      isFirstInCountry = Number(existingCountRes.rows[0]?.cnt ?? 0) === 0;
     }
 
     const initials = makeInitials(user.displayName, user.username);
     const inserted = await pool.query<{ id: string; created_at: Date }>(
       `INSERT INTO community_posts (
-        user_id, author_name, author_handle, avatar_color, initials,
+        user_id, author_name, author_handle, avatar_color, avatar_url, initials,
+        country_id, community_slug, title, flair,
         monument_id, monument_name, country_flag, country_name, badge_earned, note
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
       RETURNING id, created_at`,
       [
         user.id,
         user.displayName,
         `@${user.username}`,
         user.avatarColor,
+        user.avatarUrl,
         initials,
+        countryId,
+        communitySlug,
+        title,
+        flair,
         monumentId,
         monumentName,
         countryFlag,
@@ -963,13 +1500,27 @@ app.post('/api/community/posts', requireAuth, postLimiter, async (req: Request, 
     );
 
     const postId = inserted.rows[0].id;
-    // Auto-like own post? Keep clean at 0 likes or let others like it — actually 1 initial self-like matches old UX!
     await pool.query(
-      `INSERT INTO community_post_likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      `INSERT INTO community_post_votes (post_id, user_id, value) VALUES ($1, $2, 1) ON CONFLICT DO NOTHING`,
       [postId, user.id]
     );
 
+    const nextPostCount = usedPostsToday + 1;
+    await pool.query(
+      `UPDATE users SET daily_post_day = $2, daily_post_count = $3, updated_at = NOW() WHERE id = $1`,
+      [user.id, todayDay, nextPostCount]
+    );
+
     const xpGranted = await awardServerXp(user.id, 'forum_post', `forum_post:${postId}`, 25);
+    const pioneerBonus = isFirstInCountry
+      ? await awardServerXp(user.id, 'forum_first_country_post', `pioneer:${countryId}`, 40)
+      : 0;
+
+    const authorCfgRes = await pool.query<{ avatar_config: ServerAvatarConfig | null }>(
+      `SELECT avatar_config FROM users WHERE id = $1`,
+      [user.id]
+    );
+    const authorAvatarConfig = authorCfgRes.rows[0]?.avatar_config ?? null;
 
     res.status(201).json({
       post: {
@@ -977,28 +1528,43 @@ app.post('/api/community/posts', requireAuth, postLimiter, async (req: Request, 
         author: user.displayName,
         handle: `@${user.username}`,
         avatarColor: user.avatarColor,
+        avatarUrl: user.avatarUrl,
+        avatarConfig: authorAvatarConfig,
         initials,
+        authorXp: user.totalXp + xpGranted + pioneerBonus,
+        authorBadgeCount: user.unlockedCount,
+        countryId,
+        communitySlug,
+        title,
+        flair,
         monumentId,
         monumentName,
         countryFlag,
         countryName,
         timestamp: 'Just now',
         createdAt: inserted.rows[0].created_at.toISOString(),
+        editedAt: null,
         note,
         likes: 1,
+        score: 1,
+        userVote: 1,
         liked: true,
+        commentCount: 0,
+        acceptedCommentId: null,
         badgeEarned,
         isOwner: true,
       },
       xpGranted,
+      pioneerBonus,
+      dailyPosts: buildDailyPostQuota(todayDay, nextPostCount),
     });
   } catch (err) {
     console.error('create post error:', err);
-    res.status(500).json({ error: 'Could not publish your note.' });
+    res.status(500).json({ error: 'Could not publish your post.' });
   }
 });
 
-app.post('/api/community/posts/:id/like', requireAuth, async (req: Request, res: Response) => {
+async function handlePostVote(req: Request, res: Response, forcedValue?: -1 | 0 | 1) {
   try {
     const userId = req.user!.id;
     const postId = typeof req.params.id === 'string' ? req.params.id : '';
@@ -1017,37 +1583,247 @@ app.post('/api/community/posts/:id/like', requireAuth, async (req: Request, res:
       return;
     }
 
-    const existing = await pool.query(
-      `DELETE FROM community_post_likes WHERE post_id = $1 AND user_id = $2 RETURNING post_id`,
+    const existingRes = await pool.query<{ value: number }>(
+      `SELECT value FROM community_post_votes WHERE post_id = $1 AND user_id = $2`,
       [postId, userId]
     );
+    const currentVote = existingRes.rows[0]?.value ?? 0;
 
-    let liked = false;
-    if (existing.rowCount === 0) {
+    let nextVote: -1 | 0 | 1;
+    if (forcedValue !== undefined) {
+      nextVote = currentVote === forcedValue ? 0 : forcedValue;
+    } else {
+      const raw = req.body?.value;
+      if (raw !== 1 && raw !== -1 && raw !== 0) {
+        res.status(400).json({ error: 'Vote value must be 1, -1, or 0.' });
+        return;
+      }
+      nextVote = raw === currentVote ? 0 : raw;
+    }
+
+    let voterXpGranted = 0;
+    if (nextVote === 0) {
+      await pool.query(`DELETE FROM community_post_votes WHERE post_id = $1 AND user_id = $2`, [postId, userId]);
+    } else {
       await pool.query(
-        `INSERT INTO community_post_likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-        [postId, userId]
+        `INSERT INTO community_post_votes (post_id, user_id, value)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (post_id, user_id) DO UPDATE SET value = EXCLUDED.value`,
+        [postId, userId, nextVote]
       );
-      liked = true;
-      // Award author upvote_received XP when another explorer likes their note!
-      if (post.user_id && post.user_id !== userId) {
-        await awardServerXp(post.user_id, 'upvote_received', `upvote:${postId}:${userId}`, 5);
+      if (nextVote === 1 && post.user_id !== userId) {
+        if (post.user_id) {
+          await awardServerXp(post.user_id, 'upvote_received', `upvote:${postId}:${userId}`, 5);
+        }
+        voterXpGranted = await awardServerXp(
+          userId,
+          'forum_helpful_voter',
+          `helpful_post:${postId}:${userId}`,
+          2
+        );
       }
     }
 
-    const countRes = await pool.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count FROM community_post_likes WHERE post_id = $1`,
+    const sumRes = await pool.query<{ sum: string }>(
+      `SELECT COALESCE(SUM(value), 0)::text AS sum FROM community_post_votes WHERE post_id = $1`,
       [postId]
     );
+    const score = post.seed_likes + Number(sumRes.rows[0]?.sum ?? 0);
 
     res.json({
       postId,
-      liked,
-      likes: post.seed_likes + Number(countRes.rows[0]?.count ?? 0),
+      score,
+      userVote: nextVote,
+      likes: score,
+      liked: nextVote === 1,
+      voterXpGranted,
     });
   } catch (err) {
-    console.error('like post error:', err);
-    res.status(500).json({ error: 'Could not update like.' });
+    console.error('vote post error:', err);
+    res.status(500).json({ error: 'Could not update vote.' });
+  }
+}
+
+app.post('/api/community/posts/:id/vote', requireAuth, (req: Request, res: Response) => {
+  void handlePostVote(req, res);
+});
+
+app.post('/api/community/posts/:id/like', requireAuth, (req: Request, res: Response) => {
+  void handlePostVote(req, res, 1);
+});
+
+app.get('/api/community/posts/:id', async (req: Request, res: Response) => {
+  try {
+    const viewerId = req.user?.id ?? null;
+    const postId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(postId)) {
+      res.status(400).json({ error: 'Invalid post ID.' });
+      return;
+    }
+
+    const rows = await pool.query<{
+      id: string;
+      user_id: string | null;
+      author_name: string;
+      author_handle: string;
+      avatar_color: string;
+      avatar_url: string | null;
+      author_avatar_config: ServerAvatarConfig | null;
+      initials: string;
+      country_id: string;
+      community_slug: string;
+      title: string;
+      flair: string;
+      monument_id: string;
+      monument_name: string;
+      country_flag: string;
+      country_name: string;
+      badge_earned: string;
+      note: string;
+      seed_likes: number;
+      accepted_comment_id: string | null;
+      author_xp: number | null;
+      author_badges: number | null;
+      vote_sum: string;
+      user_vote: number;
+      comment_count: string;
+      edited_at: Date | null;
+      created_at: Date;
+    }>(
+      `SELECT p.id, p.user_id, p.author_name, p.author_handle, p.avatar_color,
+              COALESCE(p.avatar_url, u.avatar_url) AS avatar_url,
+              u.avatar_config AS author_avatar_config, p.initials,
+              p.country_id, p.community_slug, p.title, p.flair,
+              p.monument_id, p.monument_name, p.country_flag, p.country_name,
+              p.badge_earned, p.note, p.seed_likes, p.accepted_comment_id, p.edited_at, p.created_at,
+              u.total_xp AS author_xp,
+              u.unlocked_count AS author_badges,
+              COALESCE((SELECT SUM(v.value) FROM community_post_votes v WHERE v.post_id = p.id), 0)::text AS vote_sum,
+              COALESCE((SELECT v.value FROM community_post_votes v WHERE v.post_id = p.id AND v.user_id = $2::uuid), 0) AS user_vote,
+              (SELECT COUNT(*)::text FROM community_comments c WHERE c.post_id = p.id AND c.is_deleted = FALSE) AS comment_count
+       FROM community_posts p
+       LEFT JOIN users u ON u.id = p.user_id
+       WHERE p.id = $1`,
+      [postId, viewerId]
+    );
+
+    const p = rows.rows[0];
+    if (!p) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+
+    const score = p.seed_likes + Number(p.vote_sum ?? 0);
+    const cleanHandle = p.author_handle.replace(/^@/, '').toLowerCase();
+    const amb = AMBASSADOR_PROFILES[cleanHandle];
+    res.json({
+      post: {
+        id: p.id,
+        author: p.author_name,
+        handle: p.author_handle,
+        avatarColor: p.avatar_color,
+        avatarUrl: p.avatar_url,
+        avatarConfig: p.author_avatar_config ?? null,
+        initials: p.initials,
+        authorXp: p.author_xp ?? amb?.baseXp ?? 150,
+        authorBadgeCount: p.author_badges ?? amb?.unlockedCount ?? 1,
+        countryId: p.country_id || 'world',
+        communitySlug: p.community_slug || 'world',
+        title: p.title || (p.monument_name ? `${p.monument_name} — Field Note` : p.note.slice(0, 80)),
+        flair: p.flair || 'Sighting',
+        monumentId: p.monument_id,
+        monumentName: p.monument_name,
+        countryFlag: p.country_flag,
+        countryName: p.country_name,
+        timestamp: formatRelativeTime(p.created_at),
+        createdAt: p.created_at.toISOString(),
+        editedAt: p.edited_at ? p.edited_at.toISOString() : null,
+        note: p.note,
+        likes: score,
+        score,
+        userVote: (p.user_vote === 1 ? 1 : p.user_vote === -1 ? -1 : 0) as -1 | 0 | 1,
+        liked: p.user_vote === 1,
+        commentCount: Number(p.comment_count ?? 0),
+        acceptedCommentId: p.accepted_comment_id ?? null,
+        badgeEarned: p.badge_earned,
+        isOwner: Boolean(viewerId && p.user_id === viewerId),
+      },
+    });
+  } catch (err) {
+    console.error('get post error:', err);
+    res.status(500).json({ error: 'Could not load post.' });
+  }
+});
+
+app.patch('/api/community/posts/:id', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const postId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(postId)) {
+      res.status(400).json({ error: 'Invalid post ID.' });
+      return;
+    }
+
+    const existingRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      title: string;
+      flair: string;
+      note: string;
+      created_at: Date;
+    }>(`SELECT id, user_id, title, flair, note, created_at FROM community_posts WHERE id = $1`, [postId]);
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    if (existing.user_id !== userId) {
+      res.status(403).json({ error: 'You can only edit your own posts.' });
+      return;
+    }
+    if (Date.now() - existing.created_at.getTime() > EDIT_WINDOW_MS) {
+      res.status(403).json({
+        error: 'Edit window expired — posts can only be edited within 15 minutes of posting.',
+      });
+      return;
+    }
+
+    const title =
+      typeof req.body?.title === 'string'
+        ? req.body.title.trim().replace(/\s+/g, ' ')
+        : existing.title;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : existing.note;
+    const flair = req.body?.flair !== undefined ? sanitizeFlair(req.body.flair) : existing.flair;
+
+    if (title.length < 3 || title.length > 180) {
+      res.status(400).json({ error: 'Post title must be 3–180 characters.' });
+      return;
+    }
+    if (note.length < 2 || note.length > 2000) {
+      res.status(400).json({ error: 'Post body must be 2–2,000 characters.' });
+      return;
+    }
+
+    const updated = await pool.query<{ edited_at: Date }>(
+      `UPDATE community_posts
+       SET title = $2, flair = $3, note = $4, edited_at = NOW()
+       WHERE id = $1
+       RETURNING edited_at`,
+      [postId, title, flair, note]
+    );
+
+    res.json({
+      post: {
+        id: postId,
+        title,
+        flair,
+        note,
+        editedAt: updated.rows[0].edited_at.toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('edit post error:', err);
+    res.status(500).json({ error: 'Could not update post.' });
   }
 });
 
@@ -1074,6 +1850,887 @@ app.delete('/api/community/posts/:id', requireAuth, async (req: Request, res: Re
   }
 });
 
+/* ---------------- Threaded Comments ---------------- */
+app.get('/api/community/posts/:id/comments', async (req: Request, res: Response) => {
+  try {
+    const viewerId = req.user?.id ?? null;
+    const postId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(postId)) {
+      res.status(400).json({ error: 'Invalid post ID.' });
+      return;
+    }
+
+    const postRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      author_handle: string;
+      accepted_comment_id: string | null;
+    }>(
+      `SELECT id, user_id, author_handle, accepted_comment_id FROM community_posts WHERE id = $1`,
+      [postId]
+    );
+    const post = postRes.rows[0];
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+
+    const rows = await pool.query<{
+      id: string;
+      post_id: string;
+      parent_id: string | null;
+      user_id: string | null;
+      author_name: string;
+      author_handle: string;
+      avatar_color: string;
+      avatar_url: string | null;
+      author_avatar_config: ServerAvatarConfig | null;
+      initials: string;
+      author_xp: number | null;
+      body: string;
+      seed_score: number;
+      is_deleted: boolean;
+      vote_sum: string;
+      user_vote: number;
+      edited_at: Date | null;
+      created_at: Date;
+    }>(
+      `SELECT c.id, c.post_id, c.parent_id, c.user_id, c.author_name, c.author_handle,
+              c.avatar_color, COALESCE(c.avatar_url, u.avatar_url) AS avatar_url,
+              u.avatar_config AS author_avatar_config,
+              c.initials, u.total_xp AS author_xp, c.body, c.seed_score, c.is_deleted, c.edited_at, c.created_at,
+              COALESCE((SELECT SUM(v.value) FROM community_comment_votes v WHERE v.comment_id = c.id), 0)::text AS vote_sum,
+              COALESCE((SELECT v.value FROM community_comment_votes v WHERE v.comment_id = c.id AND v.user_id = $2::uuid), 0) AS user_vote
+       FROM community_comments c
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.post_id = $1
+       ORDER BY c.created_at ASC
+       LIMIT 500`,
+      [postId, viewerId]
+    );
+
+    const comments = rows.rows.map((c) => {
+      const score = c.seed_score + Number(c.vote_sum ?? 0);
+      const isOp = Boolean(
+        (post.user_id && c.user_id && post.user_id === c.user_id) ||
+          (!post.user_id && c.author_handle === post.author_handle)
+      );
+      const cleanHandle = c.author_handle.replace(/^@/, '').toLowerCase();
+      const amb = AMBASSADOR_PROFILES[cleanHandle];
+      return {
+        id: c.id,
+        postId: c.post_id,
+        parentId: c.parent_id,
+        author: c.is_deleted ? '[deleted]' : c.author_name,
+        handle: c.is_deleted ? '' : c.author_handle,
+        avatarColor: c.is_deleted ? '#475569' : c.avatar_color,
+        avatarUrl: c.is_deleted ? null : c.avatar_url,
+        avatarConfig: c.is_deleted ? null : c.author_avatar_config ?? null,
+        initials: c.is_deleted ? '—' : c.initials,
+        authorXp: c.is_deleted ? 0 : c.author_xp ?? amb?.baseXp ?? 150,
+        body: c.is_deleted ? '[deleted]' : c.body,
+        score,
+        userVote: (c.user_vote === 1 ? 1 : c.user_vote === -1 ? -1 : 0) as -1 | 0 | 1,
+        isDeleted: c.is_deleted,
+        isOwner: Boolean(!c.is_deleted && viewerId && c.user_id === viewerId),
+        isOp: Boolean(!c.is_deleted && isOp),
+        isAccepted: Boolean(!c.is_deleted && post.accepted_comment_id === c.id),
+        timestamp: formatRelativeTime(c.created_at),
+        createdAt: c.created_at.toISOString(),
+        editedAt: !c.is_deleted && c.edited_at ? c.edited_at.toISOString() : null,
+      };
+    });
+
+    res.json({ comments, acceptedCommentId: post.accepted_comment_id ?? null });
+  } catch (err) {
+    console.error('list comments error:', err);
+    res.status(500).json({ error: 'Could not load comments.' });
+  }
+});
+
+app.post('/api/community/posts/:id/comments', requireAuth, commentLimiter, async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const postId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(postId)) {
+      res.status(400).json({ error: 'Invalid post ID.' });
+      return;
+    }
+
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    const rawParentId = typeof req.body?.parentId === 'string' ? req.body.parentId.trim() : null;
+    if (body.length < 1 || body.length > 1500) {
+      res.status(400).json({ error: 'Reply must be 1–1,500 characters.' });
+      return;
+    }
+
+    const postRes = await pool.query<{ id: string; user_id: string | null }>(
+      `SELECT id, user_id FROM community_posts WHERE id = $1`,
+      [postId]
+    );
+    const post = postRes.rows[0];
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+
+    let parentId: string | null = null;
+    if (rawParentId) {
+      if (!/^[0-9a-f-]{36}$/i.test(rawParentId)) {
+        res.status(400).json({ error: 'Invalid parent comment ID.' });
+        return;
+      }
+      const parentCheck = await pool.query<{ id: string }>(
+        `SELECT id FROM community_comments WHERE id = $1 AND post_id = $2`,
+        [rawParentId, postId]
+      );
+      if (!parentCheck.rows[0]) {
+        res.status(404).json({ error: 'Parent comment not found.' });
+        return;
+      }
+      parentId = rawParentId;
+    }
+
+    const initials = makeInitials(user.displayName, user.username);
+    const inserted = await pool.query<{ id: string; created_at: Date }>(
+      `INSERT INTO community_comments (
+        post_id, parent_id, user_id, author_name, author_handle,
+        avatar_color, avatar_url, initials, body
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING id, created_at`,
+      [postId, parentId, user.id, user.displayName, `@${user.username}`, user.avatarColor, user.avatarUrl, initials, body]
+    );
+    const commentId = inserted.rows[0].id;
+
+    await pool.query(
+      `INSERT INTO community_comment_votes (comment_id, user_id, value) VALUES ($1, $2, 1) ON CONFLICT DO NOTHING`,
+      [commentId, user.id]
+    );
+
+    const xpGranted = await awardServerXp(user.id, 'forum_comment', `forum_comment:${commentId}`, 8);
+
+    const commentAuthorCfgRes = await pool.query<{ avatar_config: ServerAvatarConfig | null }>(
+      `SELECT avatar_config FROM users WHERE id = $1`,
+      [user.id]
+    );
+
+    res.status(201).json({
+      comment: {
+        id: commentId,
+        postId,
+        parentId,
+        author: user.displayName,
+        handle: `@${user.username}`,
+        avatarColor: user.avatarColor,
+        avatarUrl: user.avatarUrl,
+        avatarConfig: commentAuthorCfgRes.rows[0]?.avatar_config ?? null,
+        initials,
+        authorXp: user.totalXp + xpGranted,
+        body,
+        score: 1,
+        userVote: 1 as const,
+        isDeleted: false,
+        isOwner: true,
+        isOp: Boolean(post.user_id && post.user_id === user.id),
+        isAccepted: false,
+        timestamp: 'Just now',
+        createdAt: inserted.rows[0].created_at.toISOString(),
+        editedAt: null,
+      },
+      xpGranted,
+    });
+  } catch (err) {
+    console.error('create comment error:', err);
+    res.status(500).json({ error: 'Could not publish reply.' });
+  }
+});
+
+app.post('/api/community/comments/:id/vote', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const commentId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(commentId)) {
+      res.status(400).json({ error: 'Invalid comment ID.' });
+      return;
+    }
+
+    const raw = req.body?.value;
+    if (raw !== 1 && raw !== -1 && raw !== 0) {
+      res.status(400).json({ error: 'Vote value must be 1, -1, or 0.' });
+      return;
+    }
+
+    const commentRes = await pool.query<{ id: string; user_id: string | null; seed_score: number; is_deleted: boolean }>(
+      `SELECT id, user_id, seed_score, is_deleted FROM community_comments WHERE id = $1`,
+      [commentId]
+    );
+    const comment = commentRes.rows[0];
+    if (!comment || comment.is_deleted) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+
+    const existingRes = await pool.query<{ value: number }>(
+      `SELECT value FROM community_comment_votes WHERE comment_id = $1 AND user_id = $2`,
+      [commentId, userId]
+    );
+    const currentVote = existingRes.rows[0]?.value ?? 0;
+    const nextVote: -1 | 0 | 1 = raw === currentVote ? 0 : raw;
+
+    let voterXpGranted = 0;
+    if (nextVote === 0) {
+      await pool.query(`DELETE FROM community_comment_votes WHERE comment_id = $1 AND user_id = $2`, [commentId, userId]);
+    } else {
+      await pool.query(
+        `INSERT INTO community_comment_votes (comment_id, user_id, value)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (comment_id, user_id) DO UPDATE SET value = EXCLUDED.value`,
+        [commentId, userId, nextVote]
+      );
+      if (nextVote === 1 && comment.user_id !== userId) {
+        if (comment.user_id) {
+          await awardServerXp(comment.user_id, 'upvote_received', `comment_upvote:${commentId}:${userId}`, 5);
+        }
+        voterXpGranted = await awardServerXp(
+          userId,
+          'forum_helpful_voter',
+          `helpful_comment:${commentId}:${userId}`,
+          2
+        );
+      }
+    }
+
+    const sumRes = await pool.query<{ sum: string }>(
+      `SELECT COALESCE(SUM(value), 0)::text AS sum FROM community_comment_votes WHERE comment_id = $1`,
+      [commentId]
+    );
+    const score = comment.seed_score + Number(sumRes.rows[0]?.sum ?? 0);
+
+    res.json({ commentId, score, userVote: nextVote, voterXpGranted });
+  } catch (err) {
+    console.error('vote comment error:', err);
+    res.status(500).json({ error: 'Could not update vote.' });
+  }
+});
+
+app.patch('/api/community/comments/:id', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const commentId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(commentId)) {
+      res.status(400).json({ error: 'Invalid comment ID.' });
+      return;
+    }
+
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (body.length < 1 || body.length > 1500) {
+      res.status(400).json({ error: 'Reply must be 1–1,500 characters.' });
+      return;
+    }
+
+    const existingRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      is_deleted: boolean;
+      created_at: Date;
+    }>(`SELECT id, user_id, is_deleted, created_at FROM community_comments WHERE id = $1`, [commentId]);
+    const existing = existingRes.rows[0];
+    if (!existing || existing.is_deleted) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+    if (existing.user_id !== userId) {
+      res.status(403).json({ error: 'You can only edit your own replies.' });
+      return;
+    }
+    if (Date.now() - existing.created_at.getTime() > EDIT_WINDOW_MS) {
+      res.status(403).json({
+        error: 'Edit window expired — replies can only be edited within 15 minutes of posting.',
+      });
+      return;
+    }
+
+    const updated = await pool.query<{ edited_at: Date }>(
+      `UPDATE community_comments
+       SET body = $2, edited_at = NOW()
+       WHERE id = $1
+       RETURNING edited_at`,
+      [commentId, body]
+    );
+
+    res.json({
+      comment: {
+        id: commentId,
+        body,
+        editedAt: updated.rows[0].edited_at.toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('edit comment error:', err);
+    res.status(500).json({ error: 'Could not update reply.' });
+  }
+});
+
+app.delete('/api/community/comments/:id', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const commentId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(commentId)) {
+      res.status(400).json({ error: 'Invalid comment ID.' });
+      return;
+    }
+
+    const ownerCheck = await pool.query<{ id: string }>(
+      `SELECT id FROM community_comments WHERE id = $1 AND user_id = $2`,
+      [commentId, userId]
+    );
+    if (!ownerCheck.rows[0]) {
+      res.status(404).json({ error: 'Comment not found or not yours.' });
+      return;
+    }
+
+    const childrenRes = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM community_comments WHERE parent_id = $1`,
+      [commentId]
+    );
+    const hasChildren = Number(childrenRes.rows[0]?.cnt ?? 0) > 0;
+
+    if (hasChildren) {
+      await pool.query(
+        `UPDATE community_comments SET is_deleted = TRUE, body = '[deleted]' WHERE id = $1`,
+        [commentId]
+      );
+      res.json({ ok: true, id: commentId, softDeleted: true });
+    } else {
+      await pool.query(`DELETE FROM community_comments WHERE id = $1`, [commentId]);
+      res.json({ ok: true, id: commentId, softDeleted: false });
+    }
+  } catch (err) {
+    console.error('delete comment error:', err);
+    res.status(500).json({ error: 'Could not delete comment.' });
+  }
+});
+
+/* ---------------- G/ Community Memberships (Join / Leave) ---------------- */
+app.post('/api/community/memberships/:countryId', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const countryId = sanitizeCountryId(req.params.countryId);
+
+    const existing = await pool.query(
+      `DELETE FROM community_memberships WHERE user_id = $1 AND country_id = $2 RETURNING country_id`,
+      [userId, countryId]
+    );
+
+    let joined = false;
+    let xpGranted = 0;
+    if (existing.rowCount === 0) {
+      await pool.query(
+        `INSERT INTO community_memberships (user_id, country_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [userId, countryId]
+      );
+      joined = true;
+      xpGranted = await awardServerXp(userId, 'forum_join_community', `join:${countryId}`, 10);
+    }
+
+    const countRes = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM community_memberships WHERE country_id = $1`,
+      [countryId]
+    );
+
+    res.json({
+      countryId,
+      joined,
+      memberCount: Number(countRes.rows[0]?.cnt ?? 0),
+      xpGranted,
+    });
+  } catch (err) {
+    console.error('membership error:', err);
+    res.status(500).json({ error: 'Could not update community membership.' });
+  }
+});
+
+/* ---------------- Mark / Unmark Best Answer (+60 XP to author) ---------------- */
+app.post('/api/community/posts/:id/accept/:commentId', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const postId = typeof req.params.id === 'string' ? req.params.id : '';
+    const commentId = typeof req.params.commentId === 'string' ? req.params.commentId : '';
+    if (!/^[0-9a-f-]{36}$/i.test(postId) || !/^[0-9a-f-]{36}$/i.test(commentId)) {
+      res.status(400).json({ error: 'Invalid post or comment ID.' });
+      return;
+    }
+
+    const postRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      accepted_comment_id: string | null;
+    }>(`SELECT id, user_id, accepted_comment_id FROM community_posts WHERE id = $1`, [postId]);
+    const post = postRes.rows[0];
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    if (post.user_id !== userId) {
+      res.status(403).json({ error: 'Only the post author can mark the Best Answer.' });
+      return;
+    }
+
+    const commentRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      is_deleted: boolean;
+    }>(
+      `SELECT id, user_id, is_deleted FROM community_comments WHERE id = $1 AND post_id = $2`,
+      [commentId, postId]
+    );
+    const comment = commentRes.rows[0];
+    if (!comment || comment.is_deleted) {
+      res.status(404).json({ error: 'Reply not found on this post.' });
+      return;
+    }
+    if (comment.user_id && comment.user_id === userId) {
+      res.status(400).json({ error: 'You cannot mark your own reply as the Best Answer.' });
+      return;
+    }
+
+    const nextAccepted = post.accepted_comment_id === commentId ? null : commentId;
+    await pool.query(`UPDATE community_posts SET accepted_comment_id = $2 WHERE id = $1`, [
+      postId,
+      nextAccepted,
+    ]);
+
+    let xpGrantedToAuthor = 0;
+    if (nextAccepted && comment.user_id) {
+      xpGrantedToAuthor = await awardServerXp(
+        comment.user_id,
+        'accepted_answer',
+        `accepted_answer:${postId}:${comment.user_id}`,
+        60
+      );
+    }
+
+    res.json({ postId, acceptedCommentId: nextAccepted, xpGrantedToAuthor });
+  } catch (err) {
+    console.error('accept answer error:', err);
+    res.status(500).json({ error: 'Could not update Best Answer.' });
+  }
+});
+
+/* ---------------- Public Clickable Explorer Profile ---------------- */
+app.get('/api/users/:username', async (req: Request, res: Response) => {
+  try {
+    const raw = typeof req.params.username === 'string' ? req.params.username : '';
+    const cleanUsername = raw.trim().replace(/^@/, '').toLowerCase();
+    if (!cleanUsername || cleanUsername.length > 40) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+
+    const viewerId = req.user?.id ?? null;
+
+    const userRes = await pool.query<{
+      id: string;
+      username: string;
+      display_name: string;
+      bio: string;
+      home_flag: string;
+      avatar_color: string;
+      avatar_url: string | null;
+      avatar_config: ServerAvatarConfig | null;
+      unlocked_count: number;
+      quest_xp: number;
+      extra_xp: number;
+      total_xp: number;
+      created_at: Date;
+    }>(
+      `SELECT id, username, display_name, bio, home_flag, avatar_color, avatar_url, avatar_config,
+              unlocked_count, quest_xp, extra_xp, total_xp, created_at
+       FROM users
+       WHERE LOWER(username) = $1`,
+      [cleanUsername]
+    );
+
+    const dbUser = userRes.rows[0];
+    if (dbUser) {
+      const isSelf = Boolean(viewerId && viewerId === dbUser.id);
+      const startOfUtcDay = new Date();
+      startOfUtcDay.setUTCHours(0, 0, 0, 0);
+
+      const [rankRes, xpBySourceRes, todayXpRes, recentXpRes, postsRes, commentsRes, membershipsRes, statsRes] =
+        await Promise.all([
+          pool.query<{ rank: string }>(
+            `SELECT (COUNT(*) + 1)::text AS rank
+             FROM users
+             WHERE total_xp > $1 OR (total_xp = $1 AND unlocked_count > $2)`,
+            [dbUser.total_xp, dbUser.unlocked_count]
+          ),
+          pool.query<{ source: string; total: string }>(
+            `SELECT source, COALESCE(SUM(xp), 0)::text AS total
+             FROM xp_events
+             WHERE user_id = $1
+             GROUP BY source`,
+            [dbUser.id]
+          ),
+          isSelf
+            ? pool.query<{ source: string; total: string }>(
+                `SELECT source, COALESCE(SUM(xp), 0)::text AS total
+                 FROM xp_events
+                 WHERE user_id = $1 AND ts >= $2
+                 GROUP BY source`,
+                [dbUser.id, startOfUtcDay.getTime()]
+              )
+            : Promise.resolve({ rows: [] as { source: string; total: string }[] }),
+          isSelf
+            ? pool.query<{ event_key: string; source: string; xp: number; ts: string }>(
+                `SELECT event_key, source, xp, ts::text AS ts
+                 FROM xp_events
+                 WHERE user_id = $1
+                 ORDER BY ts DESC
+                 LIMIT 60`,
+                [dbUser.id]
+              )
+            : Promise.resolve({ rows: [] as { event_key: string; source: string; xp: number; ts: string }[] }),
+          pool.query<{
+            id: string;
+            country_id: string;
+            community_slug: string;
+            title: string;
+            flair: string;
+            monument_id: string;
+            monument_name: string;
+            country_flag: string;
+            country_name: string;
+            note: string;
+            seed_likes: number;
+            accepted_comment_id: string | null;
+            vote_sum: string;
+            comment_count: string;
+            created_at: Date;
+          }>(
+            `SELECT p.id, p.country_id, p.community_slug, p.title, p.flair,
+                    p.monument_id, p.monument_name, p.country_flag, p.country_name,
+                    p.note, p.seed_likes, p.accepted_comment_id, p.created_at,
+                    COALESCE((SELECT SUM(v.value) FROM community_post_votes v WHERE v.post_id = p.id), 0)::text AS vote_sum,
+                    (SELECT COUNT(*)::text FROM community_comments c WHERE c.post_id = p.id AND c.is_deleted = FALSE) AS comment_count
+             FROM community_posts p
+             WHERE p.user_id = $1
+             ORDER BY p.created_at DESC
+             LIMIT 25`,
+            [dbUser.id]
+          ),
+          pool.query<{
+            id: string;
+            post_id: string;
+            post_title: string;
+            post_country_id: string;
+            post_accepted_id: string | null;
+            body: string;
+            seed_score: number;
+            vote_sum: string;
+            created_at: Date;
+          }>(
+            `SELECT c.id, c.post_id, p.title AS post_title, p.country_id AS post_country_id,
+                    p.accepted_comment_id AS post_accepted_id,
+                    c.body, c.seed_score, c.created_at,
+                    COALESCE((SELECT SUM(v.value) FROM community_comment_votes v WHERE v.comment_id = c.id), 0)::text AS vote_sum
+             FROM community_comments c
+             JOIN community_posts p ON p.id = c.post_id
+             WHERE c.user_id = $1 AND c.is_deleted = FALSE
+             ORDER BY c.created_at DESC
+             LIMIT 25`,
+            [dbUser.id]
+          ),
+          pool.query<{ country_id: string }>(
+            `SELECT country_id FROM community_memberships WHERE user_id = $1 ORDER BY created_at DESC`,
+            [dbUser.id]
+          ),
+          pool.query<{
+            post_count: string;
+            post_karma: string;
+            comment_count: string;
+            comment_karma: string;
+            accepted_count: string;
+            countries_posted: string;
+          }>(
+            `SELECT
+              (SELECT COUNT(*)::text FROM community_posts WHERE user_id = $1) AS post_count,
+              (SELECT COALESCE(SUM(p.seed_likes + COALESCE((SELECT SUM(v.value) FROM community_post_votes v WHERE v.post_id = p.id), 0)), 0)::text
+               FROM community_posts p WHERE p.user_id = $1) AS post_karma,
+              (SELECT COUNT(*)::text FROM community_comments WHERE user_id = $1 AND is_deleted = FALSE) AS comment_count,
+              (SELECT COALESCE(SUM(c.seed_score + COALESCE((SELECT SUM(v.value) FROM community_comment_votes v WHERE v.comment_id = c.id), 0)), 0)::text
+               FROM community_comments c WHERE c.user_id = $1 AND c.is_deleted = FALSE) AS comment_karma,
+              (SELECT COUNT(*)::text FROM community_posts p
+               JOIN community_comments c ON c.id = p.accepted_comment_id
+               WHERE c.user_id = $1 AND c.is_deleted = FALSE) AS accepted_count,
+              (SELECT COUNT(DISTINCT country_id)::text FROM community_posts WHERE user_id = $1 AND country_id <> 'world') AS countries_posted`,
+            [dbUser.id]
+          ),
+        ]);
+
+      const sourceTotals: Record<string, number> = {};
+      for (const r of xpBySourceRes.rows) sourceTotals[r.source] = Number(r.total);
+      const todayXpBySource: Record<string, number> = {};
+      for (const r of todayXpRes.rows) todayXpBySource[r.source] = Number(r.total);
+
+      const forumXpBreakdown = {
+        posts: sourceTotals.forum_post ?? 0,
+        pioneer: sourceTotals.forum_first_country_post ?? 0,
+        comments: sourceTotals.forum_comment ?? 0,
+        upvotesReceived: sourceTotals.upvote_received ?? 0,
+        acceptedAnswers: sourceTotals.accepted_answer ?? 0,
+        helpfulVotes: sourceTotals.forum_helpful_voter ?? 0,
+        communitiesJoined: sourceTotals.forum_join_community ?? 0,
+        dailyVisits: sourceTotals.daily_visit ?? 0,
+      };
+      const forumXp = Object.values(forumXpBreakdown).reduce((a, b) => a + b, 0);
+      const st = statsRes.rows[0];
+      const postKarma = Number(st?.post_karma ?? 0);
+      const commentKarma = Number(st?.comment_karma ?? 0);
+      const pioneerCount = Math.round((sourceTotals.forum_first_country_post ?? 0) / 40);
+
+      res.json({
+        profile: {
+          id: dbUser.id,
+          username: dbUser.username,
+          handle: `@${dbUser.username}`,
+          displayName: dbUser.display_name,
+          bio: dbUser.bio ?? '',
+          homeFlag: dbUser.home_flag,
+          avatarColor: dbUser.avatar_color,
+          avatarUrl: dbUser.avatar_url,
+          avatarConfig: dbUser.avatar_config ?? null,
+          initials: makeInitials(dbUser.display_name, dbUser.username),
+          memberSince: dbUser.created_at.toISOString(),
+          isSelf,
+          isAmbassador: false,
+          globalRank: Number(rankRes.rows[0]?.rank ?? 1),
+          totalXp: dbUser.total_xp,
+          badgeXp: dbUser.unlocked_count * XP_PER_BADGE,
+          questXp: dbUser.quest_xp,
+          extraXp: dbUser.extra_xp,
+          forumXp,
+          forumXpBreakdown,
+          unlockedCount: dbUser.unlocked_count,
+          karma: postKarma + commentKarma,
+          stats: {
+            postCount: Number(st?.post_count ?? 0),
+            commentCount: Number(st?.comment_count ?? 0),
+            acceptedAnswerCount: Number(st?.accepted_count ?? 0),
+            pioneerCount,
+            joinedCommunitiesCount: membershipsRes.rows.length,
+            countriesPostedCount: Number(st?.countries_posted ?? 0),
+          },
+          joinedCommunities: membershipsRes.rows.map((r) => r.country_id),
+          recentPosts: postsRes.rows.map((p) => {
+            const score = p.seed_likes + Number(p.vote_sum ?? 0);
+            return {
+              id: p.id,
+              countryId: p.country_id || 'world',
+              communitySlug: p.community_slug || 'world',
+              title: p.title || p.note.slice(0, 80),
+              flair: p.flair || 'Sighting',
+              monumentId: p.monument_id,
+              monumentName: p.monument_name,
+              countryFlag: p.country_flag,
+              countryName: p.country_name,
+              note: p.note,
+              score,
+              commentCount: Number(p.comment_count ?? 0),
+              hasAcceptedAnswer: Boolean(p.accepted_comment_id),
+              timestamp: formatRelativeTime(p.created_at),
+              createdAt: p.created_at.toISOString(),
+            };
+          }),
+          recentComments: commentsRes.rows.map((c) => ({
+            id: c.id,
+            postId: c.post_id,
+            postTitle: c.post_title,
+            countryId: c.post_country_id || 'world',
+            body: c.body,
+            score: c.seed_score + Number(c.vote_sum ?? 0),
+            isAccepted: Boolean(c.post_accepted_id && c.post_accepted_id === c.id),
+            timestamp: formatRelativeTime(c.created_at),
+            createdAt: c.created_at.toISOString(),
+          })),
+          recentXpEvents: isSelf
+            ? recentXpRes.rows.map((e) => ({
+                key: e.event_key,
+                source: e.source,
+                xp: e.xp,
+                ts: Number(e.ts),
+              }))
+            : [],
+          todayXpBySource: isSelf ? todayXpBySource : {},
+        },
+      });
+      return;
+    }
+
+    // Fallback: community ambassadors / seeded explorers so every clickable handle works seamlessly
+    const handleLookup = `@${cleanUsername}`;
+    const [ambPostsRes, ambCommentsRes] = await Promise.all([
+      pool.query<{
+        id: string;
+        author_name: string;
+        avatar_color: string;
+        initials: string;
+        country_id: string;
+        community_slug: string;
+        title: string;
+        flair: string;
+        monument_id: string;
+        monument_name: string;
+        country_flag: string;
+        country_name: string;
+        note: string;
+        seed_likes: number;
+        accepted_comment_id: string | null;
+        vote_sum: string;
+        comment_count: string;
+        created_at: Date;
+      }>(
+        `SELECT p.id, p.author_name, p.avatar_color, p.initials,
+                p.country_id, p.community_slug, p.title, p.flair,
+                p.monument_id, p.monument_name, p.country_flag, p.country_name,
+                p.note, p.seed_likes, p.accepted_comment_id, p.created_at,
+                COALESCE((SELECT SUM(v.value) FROM community_post_votes v WHERE v.post_id = p.id), 0)::text AS vote_sum,
+                (SELECT COUNT(*)::text FROM community_comments c WHERE c.post_id = p.id AND c.is_deleted = FALSE) AS comment_count
+         FROM community_posts p
+         WHERE LOWER(p.author_handle) = $1
+         ORDER BY p.created_at DESC
+         LIMIT 25`,
+        [handleLookup]
+      ),
+      pool.query<{
+        id: string;
+        author_name: string;
+        avatar_color: string;
+        initials: string;
+        post_id: string;
+        post_title: string;
+        post_country_id: string;
+        post_accepted_id: string | null;
+        body: string;
+        seed_score: number;
+        vote_sum: string;
+        created_at: Date;
+      }>(
+        `SELECT c.id, c.author_name, c.avatar_color, c.initials,
+                c.post_id, p.title AS post_title, p.country_id AS post_country_id,
+                p.accepted_comment_id AS post_accepted_id,
+                c.body, c.seed_score, c.created_at,
+                COALESCE((SELECT SUM(v.value) FROM community_comment_votes v WHERE v.comment_id = c.id), 0)::text AS vote_sum
+         FROM community_comments c
+         JOIN community_posts p ON p.id = c.post_id
+         WHERE LOWER(c.author_handle) = $1 AND c.is_deleted = FALSE
+         ORDER BY c.created_at DESC
+         LIMIT 25`,
+        [handleLookup]
+      ),
+    ]);
+
+    const amb = AMBASSADOR_PROFILES[cleanUsername];
+    if (!amb && ambPostsRes.rows.length === 0 && ambCommentsRes.rows.length === 0) {
+      res.status(404).json({ error: 'Explorer profile not found.' });
+      return;
+    }
+
+    const firstRow = ambPostsRes.rows[0] ?? ambCommentsRes.rows[0];
+    const displayName = amb?.displayName ?? firstRow?.author_name ?? cleanUsername;
+    const avatarColor = amb?.avatarColor ?? firstRow?.avatar_color ?? '#38bdf8';
+    const postKarma = ambPostsRes.rows.reduce((sum, p) => sum + p.seed_likes + Number(p.vote_sum ?? 0), 0);
+    const commentKarma = ambCommentsRes.rows.reduce((sum, c) => sum + c.seed_score + Number(c.vote_sum ?? 0), 0);
+    const totalKarma = postKarma + commentKarma;
+    const forumXpBreakdown = {
+      posts: ambPostsRes.rows.length * 25,
+      pioneer: ambPostsRes.rows.length * 40,
+      comments: ambCommentsRes.rows.length * 8,
+      upvotesReceived: totalKarma * 5,
+      acceptedAnswers: 0,
+      helpfulVotes: 20,
+      communitiesJoined: (amb?.joinedCommunities.length ?? 1) * 10,
+      dailyVisits: 70,
+    };
+    const forumXp = Object.values(forumXpBreakdown).reduce((a, b) => a + b, 0);
+    const unlockedCount = amb?.unlockedCount ?? 12;
+    const badgeXp = unlockedCount * XP_PER_BADGE;
+    const totalXp = Math.max(amb?.baseXp ?? 0, badgeXp + forumXp);
+    const countriesSet = new Set(
+      ambPostsRes.rows.map((p) => p.country_id).filter((id) => id && id !== 'world')
+    );
+
+    res.json({
+      profile: {
+        id: `ambassador:${cleanUsername}`,
+        username: cleanUsername,
+        handle: `@${cleanUsername}`,
+        displayName,
+        bio: amb?.bio ?? 'Voxel Globe Explorer sharing landmarks and travel notes across Earth.',
+        homeFlag: amb?.homeFlag ?? ambPostsRes.rows[0]?.country_flag ?? '🌍',
+        avatarColor,
+        avatarUrl: null,
+        avatarConfig: null,
+        initials: firstRow?.initials ?? makeInitials(displayName, cleanUsername),
+        memberSince: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        isSelf: false,
+        isAmbassador: true,
+        globalRank: null,
+        totalXp,
+        badgeXp,
+        questXp: Math.max(0, totalXp - badgeXp - forumXp),
+        extraXp: forumXp,
+        forumXp,
+        forumXpBreakdown,
+        unlockedCount,
+        karma: totalKarma,
+        stats: {
+          postCount: ambPostsRes.rows.length,
+          commentCount: ambCommentsRes.rows.length,
+          acceptedAnswerCount: 0,
+          pioneerCount: countriesSet.size,
+          joinedCommunitiesCount: amb?.joinedCommunities.length ?? countriesSet.size,
+          countriesPostedCount: countriesSet.size,
+        },
+        joinedCommunities: amb?.joinedCommunities ?? Array.from(countriesSet),
+        recentPosts: ambPostsRes.rows.map((p) => ({
+          id: p.id,
+          countryId: p.country_id || 'world',
+          communitySlug: p.community_slug || 'world',
+          title: p.title || p.note.slice(0, 80),
+          flair: p.flair || 'Sighting',
+          monumentId: p.monument_id,
+          monumentName: p.monument_name,
+          countryFlag: p.country_flag,
+          countryName: p.country_name,
+          note: p.note,
+          score: p.seed_likes + Number(p.vote_sum ?? 0),
+          commentCount: Number(p.comment_count ?? 0),
+          hasAcceptedAnswer: Boolean(p.accepted_comment_id),
+          timestamp: formatRelativeTime(p.created_at),
+          createdAt: p.created_at.toISOString(),
+        })),
+        recentComments: ambCommentsRes.rows.map((c) => ({
+          id: c.id,
+          postId: c.post_id,
+          postTitle: c.post_title,
+          countryId: c.post_country_id || 'world',
+          body: c.body,
+          score: c.seed_score + Number(c.vote_sum ?? 0),
+          isAccepted: Boolean(c.post_accepted_id && c.post_accepted_id === c.id),
+          timestamp: formatRelativeTime(c.created_at),
+          createdAt: c.created_at.toISOString(),
+        })),
+        recentXpEvents: [],
+        todayXpBySource: {},
+      },
+    });
+  } catch (err) {
+    console.error('get user profile error:', err);
+    res.status(500).json({ error: 'Could not load explorer profile.' });
+  }
+});
+
 /* ---------------- Global Leaderboard ---------------- */
 app.get('/api/leaderboard', async (req: Request, res: Response) => {
   try {
@@ -1083,10 +2740,12 @@ app.get('/api/leaderboard', async (req: Request, res: Response) => {
       display_name: string;
       home_flag: string;
       avatar_color: string;
+      avatar_url: string | null;
+      avatar_config: ServerAvatarConfig | null;
       unlocked_count: number;
       total_xp: number;
     }>(
-      `SELECT id, username, display_name, home_flag, avatar_color, unlocked_count, total_xp
+      `SELECT id, username, display_name, home_flag, avatar_color, avatar_url, avatar_config, unlocked_count, total_xp
        FROM users
        ORDER BY total_xp DESC, unlocked_count DESC, created_at ASC
        LIMIT 25`
@@ -1099,6 +2758,8 @@ app.get('/api/leaderboard', async (req: Request, res: Response) => {
       handle: `@${u.username}`,
       country: u.home_flag,
       avatarColor: u.avatar_color,
+      avatarUrl: u.avatar_url,
+      avatarConfig: u.avatar_config ?? null,
       badges: u.unlocked_count,
       xp: u.total_xp,
       isCurrentUser: req.user?.id === u.id,

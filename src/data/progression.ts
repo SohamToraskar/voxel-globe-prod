@@ -4,6 +4,7 @@ import { getWorldGeographyData } from './worldGeography';
 import type { MonumentData, QuestDefinition } from '../types/globe';
 
 export const XP_PER_BADGE = 150;
+export const DAILY_BADGE_LIMIT = 10;
 
 /* ------------------------------------------------------------------ */
 /* Continents                                                          */

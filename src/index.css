@@ -2965,3 +2965,182 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ============================================================
+   VOXEL LOADING SCREENS, SHIMMER SKELETONS & MICRO-ANIMATIONS
+   ============================================================ */
+@keyframes voxelShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes voxelSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cardRiseIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bootCubeFloat {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-9px) rotate(4deg);
+  }
+}
+
+@keyframes bootRingPulse {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes bootProgressSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes toastPopIn {
+  from {
+    opacity: 0;
+    transform: translateX(50%) translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(50%) translateY(0) scale(1);
+  }
+}
+
+.voxel-skeleton {
+  background: linear-gradient(
+    110deg,
+    rgba(30, 41, 59, 0.72) 22%,
+    rgba(56, 189, 248, 0.2) 48%,
+    rgba(30, 41, 59, 0.72) 74%
+  );
+  background-size: 220% 100%;
+  animation: voxelShimmer 1.35s linear infinite;
+  border: 1px solid rgba(56, 189, 248, 0.12);
+}
+
+.voxel-spinner {
+  display: inline-block;
+  border: 2px solid rgba(125, 211, 252, 0.25);
+  border-top-color: #38bdf8;
+  border-right-color: #818cf8;
+  animation: voxelSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.forum-card-anim {
+  animation: cardRiseIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+
+.forum-card-anim:hover {
+  border-color: rgba(56, 189, 248, 0.42) !important;
+}
+
+.badge-toast {
+  animation: toastPopIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Initial 3D Voxel Globe Boot Overlay */
+.globe-boot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(14, 165, 233, 0.16) 0%, rgba(4, 8, 22, 0.98) 58%, #02050f 100%);
+  transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.42s ease;
+}
+
+.globe-boot-overlay.ready {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.globe-boot-emblem {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.globe-boot-ring {
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 0 28px rgba(56, 189, 248, 0.22), inset 0 0 18px rgba(56, 189, 248, 0.16);
+  animation: bootRingPulse 1.8s ease-in-out infinite;
+}
+
+.globe-boot-cube {
+  animation: bootCubeFloat 1.9s ease-in-out infinite;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.globe-boot-bar {
+  position: relative;
+  width: min(260px, 72vw);
+  height: 6px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  overflow: hidden;
+}
+
+.globe-boot-bar-fill {
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent, #38bdf8, #4ade80, transparent);
+  animation: bootProgressSweep 1.15s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voxel-skeleton,
+  .voxel-spinner,
+  .forum-card-anim,
+  .globe-boot-ring,
+  .globe-boot-cube,
+  .globe-boot-bar-fill {
+    animation: none !important;
+  }
+}

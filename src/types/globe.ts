@@ -1,3 +1,5 @@
+import type { VoxelAvatarConfig } from '../data/voxelAvatar';
+
 export type NavTab = 'explore' | 'index' | 'quests' | 'community' | 'quiz';
 
 export interface StateSubdivision {
@@ -133,22 +135,70 @@ export interface QuestDefinition {
   xp: number;
 }
 
+export type PostFlair =
+  | 'Sighting'
+  | 'Travel Tip'
+  | 'Lore & History'
+  | 'Question'
+  | 'Milestone'
+  | 'Itinerary'
+  | 'General';
+
+export type ForumSortMode = 'hot' | 'new' | 'top';
+
 export interface CommunityPost {
   id: string;
   author: string;
   handle: string;
   avatarColor: string;
+  avatarUrl?: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
   initials: string;
+  authorXp?: number;
+  authorBadgeCount?: number;
+  countryId: string; // 'world' or ISO numeric id like '356'
+  communitySlug: string; // e.g. 'india', 'japan', 'world'
+  title: string;
+  flair: PostFlair | string;
   monumentId: string;
   monumentName: string;
   countryFlag: string;
   countryName: string;
   timestamp: string;
+  createdAt?: string;
+  editedAt?: string | null;
   note: string;
   likes: number;
+  score: number;
+  userVote: -1 | 0 | 1;
   liked?: boolean;
+  commentCount: number;
+  acceptedCommentId?: string | null;
   badgeEarned: string;
   isOwner?: boolean;
+}
+
+export interface CommunityComment {
+  id: string;
+  postId: string;
+  parentId: string | null;
+  author: string;
+  handle: string;
+  avatarColor: string;
+  avatarUrl?: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
+  initials: string;
+  authorXp?: number;
+  body: string;
+  score: number;
+  userVote: -1 | 0 | 1;
+  isDeleted: boolean;
+  isOwner: boolean;
+  isOp: boolean;
+  isAccepted?: boolean;
+  timestamp: string;
+  createdAt?: string;
+  editedAt?: string | null;
 }
 
 export interface ExplorerUser {
@@ -158,8 +208,11 @@ export interface ExplorerUser {
   email: string;
   avatarColor: string;
   avatarUrl?: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
   hasGoogle?: boolean;
   homeFlag: string;
+  bio?: string;
+  onboardingCompleted?: boolean;
   initials: string;
   totalXp: number;
   unlockedCount: number;
@@ -174,9 +227,88 @@ export interface LeaderboardEntry {
   handle: string;
   country: string;
   avatarColor?: string;
+  avatarUrl?: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
   badges: number;
   xp: number;
   isCurrentUser?: boolean;
+}
+
+export interface ExplorerProfilePost {
+  id: string;
+  countryId: string;
+  communitySlug: string;
+  title: string;
+  flair: string;
+  monumentId: string;
+  monumentName: string;
+  countryFlag: string;
+  countryName: string;
+  note: string;
+  score: number;
+  commentCount: number;
+  hasAcceptedAnswer: boolean;
+  timestamp: string;
+  createdAt: string;
+}
+
+export interface ExplorerProfileComment {
+  id: string;
+  postId: string;
+  postTitle: string;
+  countryId: string;
+  body: string;
+  score: number;
+  isAccepted: boolean;
+  timestamp: string;
+  createdAt: string;
+}
+
+export interface ExplorerProfileData {
+  id: string;
+  username: string;
+  handle: string;
+  displayName: string;
+  bio: string;
+  homeFlag: string;
+  avatarColor: string;
+  avatarUrl: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
+  initials: string;
+  memberSince: string;
+  isSelf: boolean;
+  isAmbassador: boolean;
+  globalRank: number | null;
+  totalXp: number;
+  badgeXp: number;
+  questXp: number;
+  extraXp: number;
+  forumXp: number;
+  forumXpBreakdown: {
+    posts: number;
+    pioneer: number;
+    comments: number;
+    upvotesReceived: number;
+    acceptedAnswers: number;
+    helpfulVotes: number;
+    communitiesJoined: number;
+    dailyVisits: number;
+  };
+  unlockedCount: number;
+  karma: number;
+  stats: {
+    postCount: number;
+    commentCount: number;
+    acceptedAnswerCount: number;
+    pioneerCount: number;
+    joinedCommunitiesCount: number;
+    countriesPostedCount: number;
+  };
+  joinedCommunities: string[];
+  recentPosts: ExplorerProfilePost[];
+  recentComments: ExplorerProfileComment[];
+  recentXpEvents: { key: string; source: string; xp: number; ts: number }[];
+  todayXpBySource?: Record<string, number>;
 }
 
 export interface SearchResultItem {

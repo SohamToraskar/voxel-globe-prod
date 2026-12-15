@@ -1,22 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Gauge, Grid, Moon, RotateCw, Satellite, Sparkles, Sun } from 'lucide-react';
+import { Award, Gauge, Grid, MessageSquare, Moon, RotateCw, Satellite, Sparkles, Sun, Zap } from 'lucide-react';
 import { VoxelGlobeEngine } from './engine/VoxelGlobeEngine';
 import { playSfx } from './engine/sfx';
 import type { QuizDifficulty, QuizGameId } from './engine/quizStore';
 import { getQuizState, hydrateQuizState, useQuizState } from './engine/quizStore';
 import { QuizHubModal } from './components/QuizHubModal';
 import { QuizSession } from './components/QuizSession';
-import { awardXp, getXpEvents, hydrateXpEvents, useExtraXp } from './engine/xpLedger';
-import { XP_PER_BADGE, computeXp } from './data/progression';
+import { getXpEvents, hydrateXpEvents, useExtraXp } from './engine/xpLedger';
+import { DAILY_BADGE_LIMIT, XP_PER_BADGE, computeXp } from './data/progression';
 import {
-  createCommunityPost,
-  deleteCommunityPost,
   fetchCommunityPosts,
   fetchLeaderboard,
   fetchMe,
   logoutAccount,
   syncProgress,
-  toggleCommunityPostLike,
+  undoMonumentBadge,
   type AuthSessionResponse,
 } from './api/client';
 import { publishTelemetry } from './engine/telemetryStore';
@@ -31,6 +29,7 @@ import {
   CommunityPost,
   CountryMeta,
   ExplorerUser,
+  ForumSortMode,
   GlobeSettings,
   GraphicsQuality,
   HoveredCountryInfo,
@@ -45,6 +44,13 @@ import { TopNavBar } from './components/TopNavBar';
 import { LeftCountrySidebar } from './components/LeftCountrySidebar';
 import { GlobeControlsPanel } from './components/GlobeControlsPanel';
 import { RightMonumentSidebar } from './components/RightMonumentSidebar';
+import { RightCommunitySidebar } from './components/RightCommunitySidebar';
+import {
+  buildCommunityPath,
+  buildProfilePath,
+  getGeoCommunityById,
+  parseAppRoute,
+} from './data/communitySlugs';
 import { BottomDock } from './components/BottomDock';
 import { HoverTooltip } from './components/HoverTooltip';
 import { MonumentPinsOverlay } from './components/MonumentPinsOverlay';
@@ -53,11 +59,51 @@ import { Monument3DModal } from './components/Monument3DModal';
 import { MonumentsIndexModal } from './components/MonumentsIndexModal';
 import { QuestsBadgesModal } from './components/QuestsBadgesModal';
 import { CommunityModal } from './components/CommunityModal';
+import { ExplorerProfileModal } from './components/ExplorerProfileModal';
+import { OnboardingModal } from './components/OnboardingModal';
+import { SharePostModal, type ShareTarget } from './components/SharePostModal';
 import { AuthModal } from './components/AuthModal';
 import { useMediaQuery } from './hooks/useMediaQuery';
 
 const STORAGE_KEY = 'voxel_globe_unlocked_monuments_v1';
+const DAILY_BADGES_STORAGE_KEY = 'voxel_globe_daily_badges_v1';
 const GFX_STORAGE_KEY = 'voxel_globe_graphics_quality_v1';
+
+function getTodayUtcDay(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatTimeUntilUtcMidnight(): string {
+  const now = new Date();
+  const nextMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  const diffMin = Math.max(1, Math.ceil((nextMidnight - now.getTime()) / 60_000));
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+}
+
+function loadDailyBadgeCount(): { day: string; used: number; todayIds: string[] } {
+  const today = getTodayUtcDay();
+  try {
+    const raw = localStorage.getItem(DAILY_BADGES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { day?: unknown; used?: unknown; todayIds?: unknown };
+      if (parsed.day === today && typeof parsed.used === 'number' && Number.isFinite(parsed.used)) {
+        const todayIds = Array.isArray(parsed.todayIds)
+          ? parsed.todayIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        return {
+          day: today,
+          used: Math.max(0, Math.min(DAILY_BADGE_LIMIT, Math.floor(parsed.used))),
+          todayIds,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { day: today, used: 0, todayIds: [] };
+}
 const GFX_ORDER: GraphicsQuality[] = ['low', 'balanced', 'ultra'];
 const CONTROLS_COLLAPSED_KEY = 'voxel_globe_controls_collapsed_v1';
 
@@ -108,6 +154,49 @@ export const App: React.FC = () => {
   const worldGeo = useMemo(() => getWorldGeographyData(), []);
 
   const [activeTab, setActiveTab] = useState<NavTab>('explore');
+  const [globeReady, setGlobeReady] = useState(false);
+  const [bootOverlayMounted, setBootOverlayMounted] = useState(true);
+  const [communityCountryId, setCommunityCountryId] = useState<string | null>(null);
+  const [communityLaunchOpts, setCommunityLaunchOpts] = useState<{
+    postId?: string;
+    sortMode?: ForumSortMode;
+  } | null>(null);
+  const [rightCommunityDismissed, setRightCommunityDismissed] = useState(false);
+  const [profileUsername, setProfileUsername] = useState<string | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const activeCommunityRouteRef = useRef<{ countryId: string; postId: string | null } | null>(null);
+  const skipNextHistoryPushRef = useRef(false);
+  const profileUsernameRef = useRef<string | null>(null);
+  profileUsernameRef.current = profileUsername;
+
+  const navigateUrl = useCallback((nextPath: string, mode: 'push' | 'replace' = 'push') => {
+    if (typeof window === 'undefined') return;
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current === nextPath) return;
+    if (skipNextHistoryPushRef.current) {
+      skipNextHistoryPushRef.current = false;
+      window.history.replaceState({}, '', nextPath);
+      return;
+    }
+    if (mode === 'replace') {
+      window.history.replaceState({}, '', nextPath);
+    } else {
+      window.history.pushState({}, '', nextPath);
+    }
+  }, []);
+
+  const handleCommunityRouteChange = useCallback(
+    (countryId: string, postId: string | null) => {
+      activeCommunityRouteRef.current = { countryId, postId };
+      if (!profileUsernameRef.current) {
+        const geo = getGeoCommunityById(countryId);
+        navigateUrl(buildCommunityPath(countryId, postId));
+        document.title = `${geo.displayTag} — Voxel Globe`;
+      }
+    },
+    [navigateUrl]
+  );
+  const [xpToast, setXpToast] = useState<{ amount: number; label: string } | null>(null);
   const [selectedCountryId, setSelectedCountryId] = useState<string | null>(null);
   const [selectedMonumentId, setSelectedMonumentId] = useState<string | null>(null);
   const [inspect3DMonument, setInspect3DMonument] = useState<MonumentData | null>(null);
@@ -166,11 +255,23 @@ export const App: React.FC = () => {
   const [unlockedIds, setUnlockedIds] = useState<Set<string>>(() => loadUnlockedIds());
   const unlockedRef = useRef<Set<string>>(unlockedIds);
   unlockedRef.current = unlockedIds;
+  const [dailyBadges, setDailyBadges] = useState<{ day: string; used: number; todayIds: string[] }>(() =>
+    loadDailyBadgeCount()
+  );
+  const dailyBadgesRef = useRef(dailyBadges);
+  dailyBadgesRef.current = dailyBadges;
+  const dailyBadgesRemaining = useMemo(() => {
+    const today = getTodayUtcDay();
+    const used = dailyBadges.day === today ? dailyBadges.used : 0;
+    return Math.max(0, DAILY_BADGE_LIMIT - used);
+  }, [dailyBadges]);
+  const [badgeLimitToast, setBadgeLimitToast] = useState<string | null>(null);
   const extraXp = useExtraXp();
   const quizState = useQuizState();
   const xpBreakdown = useMemo(() => computeXp(unlockedIds, extraXp.total), [unlockedIds, extraXp.total]);
   const totalXp = xpBreakdown.total;
   const [badgeToast, setBadgeToast] = useState<{
+    monument?: MonumentData;
     badgeName: string;
     monumentName: string;
     xp: number;
@@ -199,6 +300,21 @@ export const App: React.FC = () => {
       ]);
       unlockedRef.current = mergedUnlocked;
       setUnlockedIds(mergedUnlocked);
+      if (session.progress.dailyBadges) {
+        const srv = session.progress.dailyBadges;
+        const nextDaily = {
+          day: srv.day,
+          used: Math.max(0, Math.min(DAILY_BADGE_LIMIT, srv.used)),
+          todayIds: Array.isArray(srv.todayIds) ? srv.todayIds : [],
+        };
+        dailyBadgesRef.current = nextDaily;
+        setDailyBadges(nextDaily);
+        try {
+          localStorage.setItem(DAILY_BADGES_STORAGE_KEY, JSON.stringify(nextDaily));
+        } catch {
+          // ignore
+        }
+      }
       hydrateXpEvents(session.progress.xpEvents);
       hydrateQuizState(session.progress.quizState);
     }
@@ -231,6 +347,21 @@ export const App: React.FC = () => {
         setCurrentUserRank(res.user.rank);
       }
       if (res.progress) {
+        if (res.progress.dailyBadges) {
+          const srv = res.progress.dailyBadges;
+          const nextDaily = {
+            day: srv.day,
+            used: Math.max(0, Math.min(DAILY_BADGE_LIMIT, srv.used)),
+            todayIds: Array.isArray(srv.todayIds) ? srv.todayIds : [],
+          };
+          dailyBadgesRef.current = nextDaily;
+          setDailyBadges(nextDaily);
+          try {
+            localStorage.setItem(DAILY_BADGES_STORAGE_KEY, JSON.stringify(nextDaily));
+          } catch {
+            // ignore
+          }
+        }
         hydrateXpEvents(res.progress.xpEvents);
         hydrateQuizState(res.progress.quizState);
       }
@@ -270,6 +401,7 @@ export const App: React.FC = () => {
     const params = new URLSearchParams(window.location.search);
     const authStatus = params.get('auth');
     const authError = params.get('auth_error');
+
     if (authStatus || authError) {
       params.delete('auth');
       params.delete('auth_error');
@@ -277,6 +409,39 @@ export const App: React.FC = () => {
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
     }
+
+    const applyLocationRoute = (isPopState: boolean) => {
+      const parsed = parseAppRoute(window.location.pathname, window.location.search);
+      if (isPopState) skipNextHistoryPushRef.current = true;
+      if (parsed.kind === 'community') {
+        setProfileUsername(null);
+        setCommunityCountryId(parsed.countryId);
+        setCommunityLaunchOpts(parsed.postId ? { postId: parsed.postId } : null);
+        activeCommunityRouteRef.current = { countryId: parsed.countryId, postId: parsed.postId };
+        setActiveTab('community');
+        // Normalize legacy ?g=/?post= links to clean /g/<slug> paths without adding history
+        const canonical = buildCommunityPath(parsed.countryId, parsed.postId);
+        if (`${window.location.pathname}${window.location.search}` !== canonical) {
+          window.history.replaceState({}, '', canonical);
+        }
+      } else if (parsed.kind === 'profile') {
+        setProfileUsername(parsed.username);
+        const canonical = buildProfilePath(parsed.username);
+        if (`${window.location.pathname}${window.location.search}` !== canonical) {
+          window.history.replaceState({}, '', canonical);
+        }
+      } else if (isPopState) {
+        setProfileUsername(null);
+        setCommunityCountryId(null);
+        setCommunityLaunchOpts(null);
+        activeCommunityRouteRef.current = null;
+        setActiveTab('explore');
+      }
+    };
+
+    applyLocationRoute(false);
+    const onPopState = () => applyLocationRoute(true);
+    window.addEventListener('popstate', onPopState);
 
     if (authError) {
       const errorMessages: Record<string, string> = {
@@ -319,11 +484,13 @@ export const App: React.FC = () => {
           if (!cancelled && (authStatus === 'google_success' || authStatus === 'google_linked')) {
             playSfx('badge');
             if (authStatus === 'google_linked') {
-              setAuthNotice({
-                kind: 'success',
-                message: 'Google account linked to your Explorer Passport!',
+              setBadgeToast({
+                badgeName: 'Google Account Linked',
+                monumentName: `One-click Google sign-in is now active for @${activeUser.username}`,
+                xp: 0,
               });
-              setAuthModalOpen(true);
+              setProfileUsername(activeUser.username);
+              setTimeout(() => setBadgeToast(null), 4200);
             } else {
               setBadgeToast({
                 badgeName: 'Signed in with Google',
@@ -343,9 +510,35 @@ export const App: React.FC = () => {
     })();
     return () => {
       cancelled = true;
+      window.removeEventListener('popstate', onPopState);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Keep browser address bar & page title synced with Profile / G/ Community / Globe
+  useEffect(() => {
+    if (profileUsername) {
+      const clean = profileUsername.replace(/^@/, '');
+      navigateUrl(buildProfilePath(clean));
+      document.title = `@${clean} — Voxel Globe`;
+      return;
+    }
+    if (activeTab === 'community') {
+      const route = activeCommunityRouteRef.current ?? {
+        countryId: communityCountryId ?? selectedCountryId ?? 'world',
+        postId: communityLaunchOpts?.postId ?? null,
+      };
+      const geo = getGeoCommunityById(route.countryId);
+      navigateUrl(buildCommunityPath(route.countryId, route.postId));
+      document.title = `${geo.displayTag} — Voxel Globe`;
+      return;
+    }
+    activeCommunityRouteRef.current = null;
+    if (window.location.pathname !== '/' || window.location.search) {
+      navigateUrl('/');
+    }
+    document.title = 'Voxel Globe: World Explorer';
+  }, [profileUsername, activeTab, communityCountryId, selectedCountryId, communityLaunchOpts?.postId, navigateUrl]);
 
   // Auto-sync progress to Postgres whenever badges, XP, or quiz stats change while logged in
   useEffect(() => {
@@ -376,6 +569,7 @@ export const App: React.FC = () => {
     setActiveTab('explore');
     setSelectedCountryId(countryId);
     setSelectedMonumentId(null);
+    setRightCommunityDismissed(false);
     setHoveredCountry(null);
     setIssPanelOpen(false);
     setIssFollowing(false);
@@ -464,7 +658,28 @@ export const App: React.FC = () => {
       engineRef.current?.flyToWorldView();
       setSettings((prev) => ({ ...prev, autoRotate: true }));
     }
+    if (tab !== 'community') {
+      setCommunityCountryId(null);
+      setCommunityLaunchOpts(null);
+    }
     setActiveTab(tab);
+  }, []);
+
+  const handleOpenCountryCommunity = useCallback(
+    (countryId: string, opts?: { postId?: string; sortMode?: ForumSortMode }) => {
+      setCommunityCountryId(countryId);
+      setCommunityLaunchOpts(opts ?? null);
+      setActiveTab('community');
+    },
+    []
+  );
+
+  const handleXpEarned = useCallback((amount: number, label: string) => {
+    if (amount <= 0) return;
+    setXpToast({ amount, label });
+    window.setTimeout(() => {
+      setXpToast((curr) => (curr && curr.label === label && curr.amount === amount ? null : curr));
+    }, 3400);
   }, []);
 
   // Mount Three.js VoxelGlobeEngine once
@@ -486,6 +701,7 @@ export const App: React.FC = () => {
       },
       onISSFollowChange: (following) => setIssFollowing(following),
       onTelemetry: publishTelemetry,
+      onReady: () => setGlobeReady(true),
     });
     engineRef.current = engine;
     engine.setGraphicsQuality(graphicsQualityRef.current);
@@ -496,16 +712,43 @@ export const App: React.FC = () => {
     };
   }, [handleSelectCountry, handleSelectMonument, handleFocusISS]);
 
+  // Safety fallback & clean unmount after boot splash fades out
+  useEffect(() => {
+    const fallback = window.setTimeout(() => setGlobeReady(true), 1600);
+    return () => window.clearTimeout(fallback);
+  }, []);
+
+  useEffect(() => {
+    if (!globeReady) return;
+    const id = window.setTimeout(() => setBootOverlayMounted(false), 480);
+    return () => window.clearTimeout(id);
+  }, [globeReady]);
+
   // Sync settings to Three.js engine
   useEffect(() => {
     engineRef.current?.updateSettings(settings);
   }, [settings]);
 
+  // Pause 3D globe WebGL render loop while full overlays (G/ Community, Index, Quests, Quiz Hub, 3D Inspect) are open
+  // so they draw zero background GPU/CPU while resuming instantaneously on close
+  useEffect(() => {
+    const shouldPause =
+      activeTab !== 'explore' ||
+      Boolean(inspect3DMonument) ||
+      Boolean(profileUsername) ||
+      Boolean(user && user.onboardingCompleted === false);
+    engineRef.current?.setPaused(shouldPause);
+  }, [activeTab, inspect3DMonument, profileUsername, user?.onboardingCompleted]);
+
   // Escape key closes modals or zooms back cleanly
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (authModalOpen) {
+      if (shareTarget) {
+        setShareTarget(null);
+      } else if (profileUsername) {
+        setProfileUsername(null);
+      } else if (authModalOpen) {
         setAuthModalOpen(false);
       } else if (quizGame) {
         handleExitQuiz();
@@ -525,7 +768,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authModalOpen, quizGame, handleExitQuiz, inspect3DMonument, activeTab, selectedMonumentId, issPanelOpen, selectedCountryId, handleResetToWorld]);
+  }, [shareTarget, profileUsername, authModalOpen, quizGame, handleExitQuiz, inspect3DMonument, activeTab, selectedMonumentId, issPanelOpen, selectedCountryId, handleResetToWorld]);
 
   const handleToggleSetting = useCallback(
     (key: keyof GlobeSettings) => {
@@ -554,6 +797,36 @@ export const App: React.FC = () => {
   const handleCollectBadge = useCallback((monument: MonumentData) => {
     const prev = unlockedRef.current;
     if (prev.has(monument.id)) return;
+
+    const today = getTodayUtcDay();
+    const isSameDay = dailyBadgesRef.current.day === today;
+    const currentUsed = isSameDay ? dailyBadgesRef.current.used : 0;
+    const currentTodayIds = isSameDay ? dailyBadgesRef.current.todayIds : [];
+    if (currentUsed >= DAILY_BADGE_LIMIT) {
+      playSfx('click');
+      const msg = `You've collected all ${DAILY_BADGE_LIMIT}/${DAILY_BADGE_LIMIT} monument badges for today! Come back in ${formatTimeUntilUtcMidnight()} — or earn XP in G/ Forums & Geo-Quizzes meanwhile.`;
+      setBadgeLimitToast(msg);
+      window.setTimeout(() => {
+        setBadgeLimitToast((curr) => (curr === msg ? null : curr));
+      }, 4600);
+      return;
+    }
+
+    const nextDaily = {
+      day: today,
+      used: currentUsed + 1,
+      todayIds: currentTodayIds.includes(monument.id)
+        ? currentTodayIds
+        : [...currentTodayIds, monument.id],
+    };
+    dailyBadgesRef.current = nextDaily;
+    setDailyBadges(nextDaily);
+    try {
+      localStorage.setItem(DAILY_BADGES_STORAGE_KEY, JSON.stringify(nextDaily));
+    } catch {
+      // ignore
+    }
+
     playSfx('badge');
     const next = new Set(prev);
     next.add(monument.id);
@@ -567,16 +840,85 @@ export const App: React.FC = () => {
         q.targetMonumentIds.every((id) => next.has(id))
     );
     const questXp = newlyDone.reduce((n, q) => n + q.xp, 0);
+    const leftToday = Math.max(0, DAILY_BADGE_LIMIT - nextDaily.used);
     setBadgeToast({
+      monument,
       badgeName: monument.badgeName,
       monumentName: monument.name,
       xp: XP_PER_BADGE + questXp,
-      questTitle: newlyDone.length > 0 ? newlyDone.map((q) => q.title).join(' + ') : undefined,
+      questTitle:
+        newlyDone.length > 0
+          ? `${newlyDone.map((q) => q.title).join(' + ')} • ${leftToday}/${DAILY_BADGE_LIMIT} left today`
+          : `${leftToday}/${DAILY_BADGE_LIMIT} daily badges left today`,
     });
     setTimeout(() => {
       setBadgeToast((curr) => (curr && curr.monumentName === monument.name ? null : curr));
-    }, newlyDone.length > 0 ? 5200 : 3400);
+    }, newlyDone.length > 0 ? 5600 : 4200);
   }, []);
+
+  const handleUndoBadge = useCallback(
+    async (monument: MonumentData) => {
+      const prev = unlockedRef.current;
+      if (!prev.has(monument.id)) return;
+      playSfx('click');
+
+      const next = new Set(prev);
+      next.delete(monument.id);
+      unlockedRef.current = next;
+      setUnlockedIds(next);
+      setBadgeToast((curr) => (curr && curr.monument?.id === monument.id ? null : curr));
+
+      // Refund today's badge allowance ONLY if this badge was collected today
+      const today = getTodayUtcDay();
+      if (dailyBadgesRef.current.day === today) {
+        const idx = dailyBadgesRef.current.todayIds.indexOf(monument.id);
+        if (idx !== -1) {
+          const nextTodayIds = dailyBadgesRef.current.todayIds.filter((id) => id !== monument.id);
+          const nextDaily = {
+            day: today,
+            used: Math.max(0, dailyBadgesRef.current.used - 1),
+            todayIds: nextTodayIds,
+          };
+          dailyBadgesRef.current = nextDaily;
+          setDailyBadges(nextDaily);
+          try {
+            localStorage.setItem(DAILY_BADGES_STORAGE_KEY, JSON.stringify(nextDaily));
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (user) {
+        try {
+          const xpSummary = computeXp(next, extraXp.total);
+          const res = await undoMonumentBadge(monument.id, xpSummary.quests);
+          if (res.user) {
+            setUser(res.user);
+            setCurrentUserRank(res.user.rank);
+          }
+          if (res.progress?.dailyBadges) {
+            const srv = res.progress.dailyBadges;
+            const syncedDaily = {
+              day: srv.day,
+              used: Math.max(0, Math.min(DAILY_BADGE_LIMIT, srv.used)),
+              todayIds: Array.isArray(srv.todayIds) ? srv.todayIds : [],
+            };
+            dailyBadgesRef.current = syncedDaily;
+            setDailyBadges(syncedDaily);
+            try {
+              localStorage.setItem(DAILY_BADGES_STORAGE_KEY, JSON.stringify(syncedDaily));
+            } catch {
+              // ignore
+            }
+          }
+        } catch {
+          // keep local undo state if offline
+        }
+      }
+    },
+    [user, extraXp.total]
+  );
 
   const handleSurpriseMe = useCallback(() => {
     if (quizActiveRef.current) handleExitQuiz();
@@ -629,67 +971,6 @@ export const App: React.FC = () => {
     return list;
   }, [selectedCountry, worldGeo]);
 
-  const handleToggleLike = async (postId: string) => {
-    if (!user) {
-      setAuthModalOpen(true);
-      return;
-    }
-    // Optimistic update
-    setCommunityPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? { ...p, liked: !p.liked, likes: p.liked ? p.likes - 1 : p.likes + 1 }
-          : p
-      )
-    );
-    try {
-      const updated = await toggleCommunityPostLike(postId);
-      setCommunityPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId ? { ...p, liked: updated.liked, likes: updated.likes } : p
-        )
-      );
-    } catch {
-      refreshCommunityAndLeaderboard();
-    }
-  };
-
-  const handleAddCommunityPost = async (monumentId: string, note: string): Promise<boolean> => {
-    const m = MONUMENTS_BY_ID[monumentId];
-    if (!m) return false;
-    if (!user) {
-      setAuthModalOpen(true);
-      return false;
-    }
-    try {
-      const res = await createCommunityPost({
-        monumentId: m.id,
-        monumentName: m.name,
-        countryFlag: m.countryFlag,
-        countryName: m.countryName,
-        badgeEarned: m.badgeName,
-        note,
-      });
-      setCommunityPosts((prev) => [res.post, ...prev]);
-      if (res.xpGranted > 0) {
-        awardXp('forum_post', res.post.id, res.xpGranted);
-      }
-      refreshCommunityAndLeaderboard();
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const handleDeleteCommunityPost = async (postId: string) => {
-    try {
-      await deleteCommunityPost(postId);
-      setCommunityPosts((prev) => prev.filter((p) => p.id !== postId));
-    } catch {
-      refreshCommunityAndLeaderboard();
-    }
-  };
-
   return (
     <div
       className="app-root"
@@ -699,6 +980,56 @@ export const App: React.FC = () => {
         overflow: 'hidden',
       }}
     >
+      {/* 3D Voxel Globe Boot Splash Screen (fades out smoothly once first WebGL frame renders) */}
+      {bootOverlayMounted && (
+        <div
+          className={`globe-boot-overlay ${globeReady ? 'ready' : ''}`}
+          role="status"
+          aria-live="polite"
+          aria-label="Loading Voxel Globe"
+        >
+          <div className="globe-boot-emblem">
+            <div className="globe-boot-ring" />
+            <div className="globe-boot-cube">
+              <svg width="56" height="56" viewBox="0 0 64 64" shapeRendering="crispEdges" aria-hidden="true">
+                <rect x="10" y="10" width="44" height="44" fill="#0c4a6e" stroke="#38bdf8" strokeWidth="3" />
+                <rect x="16" y="16" width="14" height="10" fill="#22c55e" />
+                <rect x="20" y="26" width="12" height="10" fill="#4ade80" />
+                <rect x="34" y="20" width="14" height="14" fill="#22c55e" />
+                <rect x="36" y="34" width="10" height="12" fill="#f59e0b" />
+                <rect x="16" y="40" width="12" height="8" fill="#86efac" />
+                <rect x="14" y="12" width="36" height="4" fill="#e0f2fe" opacity="0.7" />
+              </svg>
+            </div>
+          </div>
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: '20px',
+                fontWeight: 800,
+                letterSpacing: '0.12em',
+                color: '#f8fafc',
+              }}
+            >
+              VOXEL GLOBE
+            </div>
+            <div
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11.5px',
+                color: '#7dd3fc',
+              }}
+            >
+              Building 235 nations &amp; {MONUMENTS.length.toLocaleString()} 3D voxel landmarks...
+            </div>
+          </div>
+          <div className="globe-boot-bar">
+            <div className="globe-boot-bar-fill" />
+          </div>
+        </div>
+      )}
+
       {/* 3D Voxel Globe Canvas */}
       <div
         ref={globeHostRef}
@@ -790,7 +1121,7 @@ export const App: React.FC = () => {
         }}
         onSelectSearchResult={handleSearchResult}
         user={user}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => (user ? setProfileUsername(user.username) : setAuthModalOpen(true))}
       />
 
       {/* Global Controls: ALWAYS visible (World View + Country View), independent from Country Info */}
@@ -939,14 +1270,78 @@ export const App: React.FC = () => {
         unlockedIds={unlockedIds}
         hideOnMobile={Boolean(selectedMonument)}
         onSelectMonument={handleSelectMonument}
+        onOpenCommunity={handleOpenCountryCommunity}
         onClose={handleResetToWorld}
       />
+
+      {/* Right Sidebar: Country G/<Country> Community Feed (auto-opens on country click when no monument is focused) */}
+      {!isMobile && (
+        <RightCommunitySidebar
+          country={selectedCountry}
+          monuments={countryMonuments}
+          visible={
+            Boolean(selectedCountry) &&
+            !selectedMonument &&
+            !issPanelOpen &&
+            activeTab === 'explore' &&
+            !quizGame &&
+            !rightCommunityDismissed
+          }
+          user={user}
+          fallbackPosts={communityPosts}
+          onSelectMonument={handleSelectMonument}
+          onOpenFullForum={handleOpenCountryCommunity}
+          onOpenProfile={setProfileUsername}
+          onXpEarned={handleXpEarned}
+          onShareTarget={setShareTarget}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onRefreshGlobal={refreshCommunityAndLeaderboard}
+          onDismiss={() => setRightCommunityDismissed(true)}
+        />
+      )}
+
+      {/* Reopen Right G/<Country> Community Pill if user dismissed it */}
+      {!isMobile &&
+        selectedCountry &&
+        !selectedMonument &&
+        !issPanelOpen &&
+        activeTab === 'explore' &&
+        !quizGame &&
+        rightCommunityDismissed && (
+          <button
+            type="button"
+            className="glass-panel"
+            onClick={() => setRightCommunityDismissed(false)}
+            style={{
+              position: 'fixed',
+              top: '96px',
+              right: '16px',
+              zIndex: 25,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '7px',
+              padding: '8px 12px',
+              color: '#e0f2fe',
+              fontSize: '12px',
+              fontWeight: 700,
+              border: '1px solid rgba(56, 189, 248, 0.42)',
+              cursor: 'pointer',
+            }}
+            title={`Show ${getGeoCommunityById(selectedCountry.id).displayTag} community sidebar`}
+          >
+            <MessageSquare size={14} color="#38bdf8" />
+            <span>{getGeoCommunityById(selectedCountry.id).displayTag}</span>
+          </button>
+        )}
 
       {/* Right Sidebar (Monument Rotating 3D Preview, History, 3D Mode, Badge, Audio Guide) */}
       <RightMonumentSidebar
         monument={selectedMonument}
         isUnlocked={selectedMonument ? unlockedIds.has(selectedMonument.id) : false}
+        dailyBadgesRemaining={dailyBadgesRemaining}
+        dailyBadgeLimit={DAILY_BADGE_LIMIT}
         onCollectBadge={handleCollectBadge}
+        onUndoBadge={handleUndoBadge}
         onOpen3DMode={(m) => setInspect3DMonument(m)}
         onClose={() => {
           setSelectedMonumentId(null);
@@ -988,13 +1383,53 @@ export const App: React.FC = () => {
           }
         >
           <Award size={20} color="#fbbf24" style={{ flexShrink: 0 }} />
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#fde68a' }}>
               Badge Collected: {badgeToast.badgeName}!
             </div>
             <div style={{ fontSize: '11px', color: '#e2e8f0' }}>
               {badgeToast.monumentName} added to your World Explorer vault (+{badgeToast.xp.toLocaleString()} XP)
-              {badgeToast.questTitle ? ` • Quest complete: ${badgeToast.questTitle}` : ''}
+              {badgeToast.questTitle ? ` • ${badgeToast.questTitle}` : ''}
+            </div>
+          </div>
+          {badgeToast.monument && (
+            <button
+              type="button"
+              onClick={() => badgeToast.monument && void handleUndoBadge(badgeToast.monument)}
+              style={{
+                padding: '4px 9px',
+                fontSize: '11px',
+                fontWeight: 700,
+                color: '#e2e8f0',
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(148, 163, 184, 0.45)',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Daily Badge Limit Reached Toast */}
+      {badgeLimitToast && (
+        <div
+          className="badge-toast glass-panel-strong"
+          style={{
+            zIndex: 112,
+            top: isMobile ? '68px' : '88px',
+            borderColor: 'rgba(251, 191, 36, 0.55)',
+          }}
+        >
+          <Award size={20} color="#fbbf24" style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#fde68a' }}>
+              Daily Monument Limit Reached ({DAILY_BADGE_LIMIT}/{DAILY_BADGE_LIMIT})
+            </div>
+            <div style={{ fontSize: '11px', color: '#e2e8f0', lineHeight: 1.4 }}>
+              {badgeLimitToast}
             </div>
           </div>
         </div>
@@ -1004,7 +1439,10 @@ export const App: React.FC = () => {
       <Monument3DModal
         monument={inspect3DMonument}
         isUnlocked={inspect3DMonument ? unlockedIds.has(inspect3DMonument.id) : false}
+        dailyBadgesRemaining={dailyBadgesRemaining}
+        dailyBadgeLimit={DAILY_BADGE_LIMIT}
         onCollectBadge={handleCollectBadge}
+        onUndoBadge={handleUndoBadge}
         onClose={() => setInspect3DMonument(null)}
       />
 
@@ -1046,29 +1484,120 @@ export const App: React.FC = () => {
 
       {activeTab === 'community' && (
         <CommunityModal
+          key={`${communityCountryId ?? selectedCountryId ?? 'world'}-${communityLaunchOpts?.postId ?? ''}`}
+          initialCountryId={communityCountryId ?? selectedCountryId}
+          initialPostId={communityLaunchOpts?.postId ?? null}
+          initialSortMode={communityLaunchOpts?.sortMode}
           posts={communityPosts}
           leaderboard={leaderboard}
           currentUserRank={currentUserRank}
           user={user}
           unlockedCount={unlockedIds.size}
           totalXp={totalXp}
-          onToggleLike={handleToggleLike}
-          onAddPost={handleAddCommunityPost}
-          onDeletePost={handleDeleteCommunityPost}
+          onPostsUpdated={setCommunityPosts}
+          onRefreshLeaderboard={refreshCommunityAndLeaderboard}
           onOpenAuth={() => setAuthModalOpen(true)}
-          onFlyToMonument={handleSelectMonument}
-          onClose={() => setActiveTab('explore')}
+          onOpenProfile={setProfileUsername}
+          onXpEarned={handleXpEarned}
+          onShareTarget={setShareTarget}
+          onRouteChange={handleCommunityRouteChange}
+          onFlyToCountry={(countryId) => {
+            setCommunityCountryId(null);
+            setCommunityLaunchOpts(null);
+            activeCommunityRouteRef.current = null;
+            handleSelectCountry(countryId);
+          }}
+          onFlyToMonument={(monumentId) => {
+            setCommunityCountryId(null);
+            setCommunityLaunchOpts(null);
+            activeCommunityRouteRef.current = null;
+            handleSelectMonument(monumentId);
+          }}
+          onClose={() => {
+            setCommunityCountryId(null);
+            setCommunityLaunchOpts(null);
+            activeCommunityRouteRef.current = null;
+            setActiveTab('explore');
+          }}
         />
       )}
 
-      {authModalOpen && (
-        <AuthModal
+      {/* Share Deep-Link Modal */}
+      {shareTarget && (
+        <SharePostModal target={shareTarget} onClose={() => setShareTarget(null)} />
+      )}
+
+      {/* Clickable Explorer Profile / Main Personal Passport Modal */}
+      {profileUsername && (
+        <ExplorerProfileModal
+          username={profileUsername}
+          currentUser={user}
+          syncing={syncing}
+          onClose={() => setProfileUsername(null)}
+          onOpenCommunity={(countryId) => {
+            setProfileUsername(null);
+            handleOpenCountryCommunity(countryId);
+          }}
+          onOpenPost={(countryId, postId) => {
+            setProfileUsername(null);
+            handleOpenCountryCommunity(countryId, { postId });
+          }}
+          onProfileSaved={(session) => {
+            applyServerSession(session);
+            if (session.user?.username && session.user.username !== profileUsername) {
+              setProfileUsername(session.user.username);
+            }
+            void refreshCommunityAndLeaderboard();
+          }}
+          onLogout={async () => {
+            await handleLogout();
+            setProfileUsername(null);
+          }}
+        />
+      )}
+
+      {/* Forum XP Earned Toast */}
+      {xpToast && (
+        <div
+          className="badge-toast glass-panel-strong"
+          style={{
+            zIndex: 110,
+            top: badgeToast ? '146px' : isMobile ? '68px' : '88px',
+            borderColor: 'rgba(52, 211, 153, 0.55)',
+          }}
+        >
+          <Zap size={18} color="#34d399" style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#6ee7b7' }}>
+              +{xpToast.amount} Forum XP Earned!
+            </div>
+            <div style={{ fontSize: '11px', color: '#e2e8f0' }}>{xpToast.label}</div>
+          </div>
+        </div>
+      )}
+
+      {/* First-Login Welcome & Identity Onboarding Popup */}
+      {user && user.onboardingCompleted === false && (
+        <OnboardingModal
           user={user}
+          onComplete={(session) => {
+            applyServerSession(session);
+            void refreshCommunityAndLeaderboard();
+          }}
+        />
+      )}
+
+      {authModalOpen && !user && (
+        <AuthModal
+          user={null}
           unlockedCount={unlockedIds.size}
           totalXp={totalXp}
           syncing={syncing}
           initialNotice={authNotice}
-          onAuthSuccess={handleAuthSuccess}
+          onAuthSuccess={(session) => {
+            setAuthModalOpen(false);
+            void handleAuthSuccess(session);
+          }}
           onLogout={handleLogout}
           onClose={() => {
             setAuthModalOpen(false);

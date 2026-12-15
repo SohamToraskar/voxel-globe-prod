@@ -22,6 +22,7 @@ import { ExplorerUser, NavTab, SearchResultItem } from '../types/globe';
 import { MONUMENTS } from '../data/monuments';
 import { CountryGeometryRecord } from '../data/worldGeography';
 import { MonumentThumbnail } from './MonumentThumbnail';
+import { VoxelAvatar } from './VoxelAvatar';
 import { useIsMobileViewport } from '../hooks/useMediaQuery';
 import { isSfxMuted, playSfx, setSfxMuted, subscribeSfxMuted } from '../engine/sfx';
 
@@ -1001,25 +1002,14 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           >
             {user ? (
               <>
-                <span
-                  className="tnb-account-avatar"
-                  style={{
-                    background: `${user.avatarColor}30`,
-                    border: `1px solid ${user.avatarColor}`,
-                    color: user.avatarColor,
-                  }}
-                >
-                  {user.avatarUrl ? (
-                    <img
-                      src={user.avatarUrl}
-                      alt={user.displayName}
-                      referrerPolicy="no-referrer"
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                    />
-                  ) : (
-                    user.initials
-                  )}
-                </span>
+                <VoxelAvatar
+                  config={user.avatarConfig}
+                  photoUrl={user.avatarUrl}
+                  seed={user.username}
+                  size={22}
+                  alt={user.displayName}
+                  borderColor={user.avatarColor}
+                />
                 <span className="tnb-account-label">@{user.username}</span>
               </>
             ) : (

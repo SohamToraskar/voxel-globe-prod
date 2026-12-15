@@ -19,14 +19,20 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 interface Monument3DModalProps {
   monument: MonumentData | null;
   isUnlocked: boolean;
+  dailyBadgesRemaining: number;
+  dailyBadgeLimit: number;
   onCollectBadge: (monument: MonumentData) => void;
+  onUndoBadge: (monument: MonumentData) => void;
   onClose: () => void;
 }
 
 export const Monument3DModal: React.FC<Monument3DModalProps> = ({
   monument,
   isUnlocked,
+  dailyBadgesRemaining,
+  dailyBadgeLimit,
   onCollectBadge,
+  onUndoBadge,
   onClose,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -171,31 +177,77 @@ export const Monument3DModal: React.FC<Monument3DModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-            <button
-              onClick={() => onCollectBadge(monument)}
-              disabled={isUnlocked}
-              style={{
-                width: isMobile ? '100%' : undefined,
-                padding: isSm ? '7px 10px' : '8px 14px',
-                borderRadius: '10px',
-                background: isUnlocked
-                  ? 'rgba(16, 185, 129, 0.18)'
-                  : 'linear-gradient(135deg, #f59e0b, #eab308)',
-                border: isUnlocked ? '1px solid rgba(52, 211, 153, 0.45)' : 'none',
-                color: isUnlocked ? '#6ee7b7' : '#0f172a',
-                fontSize: isSm ? '12px' : '12.5px',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-              }}
-            >
-              {isUnlocked ? <CheckCircle2 size={15} style={{ flexShrink: 0 }} /> : <Award size={15} style={{ flexShrink: 0 }} />}
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {isUnlocked ? `Badge Unlocked: ${monument.badgeName}` : `Collect "${monument.badgeName}"`}
-              </span>
-            </button>
+            {isUnlocked ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: isMobile ? '100%' : undefined }}>
+                <div
+                  style={{
+                    flex: isMobile ? 1 : undefined,
+                    padding: isSm ? '7px 10px' : '8px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(16, 185, 129, 0.18)',
+                    border: '1px solid rgba(52, 211, 153, 0.45)',
+                    color: '#6ee7b7',
+                    fontSize: isSm ? '12px' : '12.5px',
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    Badge Unlocked: {monument.badgeName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUndoBadge(monument)}
+                  title="Collected by mistake? Undo this badge"
+                  style={{
+                    padding: isSm ? '7px 10px' : '8px 11px',
+                    borderRadius: '10px',
+                    background: 'rgba(15, 23, 42, 0.85)',
+                    border: '1px solid rgba(148, 163, 184, 0.35)',
+                    color: '#cbd5e1',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  Undo
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => onCollectBadge(monument)}
+                style={{
+                  width: isMobile ? '100%' : undefined,
+                  padding: isSm ? '7px 10px' : '8px 14px',
+                  borderRadius: '10px',
+                  background:
+                    dailyBadgesRemaining <= 0
+                      ? 'rgba(51, 65, 85, 0.65)'
+                      : 'linear-gradient(135deg, #f59e0b, #eab308)',
+                  border: dailyBadgesRemaining <= 0 ? '1px solid rgba(148, 163, 184, 0.4)' : 'none',
+                  color: dailyBadgesRemaining <= 0 ? '#e2e8f0' : '#0f172a',
+                  fontSize: isSm ? '12px' : '12.5px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Award size={15} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {dailyBadgesRemaining <= 0
+                    ? `Daily Limit Reached (${dailyBadgeLimit}/${dailyBadgeLimit})`
+                    : `Collect "${monument.badgeName}" (${dailyBadgesRemaining}/${dailyBadgeLimit} left)`}
+                </span>
+              </button>
+            )}
 
             {!isMobile && (
               <button

@@ -14,9 +14,11 @@ import {
   Clock,
   Map as MapIcon,
   Search,
+  MessageSquare,
 } from 'lucide-react';
 import { CountryMeta, MonumentData } from '../types/globe';
 import { getCountryLocalTime } from '../data/countryTimezones';
+import { getGeoCommunityById } from '../data/communitySlugs';
 import { MonumentThumbnail } from './MonumentThumbnail';
 import { useIsMobileViewport } from '../hooks/useMediaQuery';
 
@@ -79,6 +81,7 @@ interface LeftCountrySidebarProps {
   selectedMonumentId: string | null;
   unlockedIds: Set<string>;
   onSelectMonument: (monumentId: string) => void;
+  onOpenCommunity?: (countryId: string) => void;
   onClose: () => void;
   hideOnMobile?: boolean;
 }
@@ -89,6 +92,7 @@ export const LeftCountrySidebar: React.FC<LeftCountrySidebarProps> = ({
   selectedMonumentId,
   unlockedIds,
   onSelectMonument,
+  onOpenCommunity,
   onClose,
   hideOnMobile = false,
 }) => {
@@ -682,6 +686,44 @@ export const LeftCountrySidebar: React.FC<LeftCountrySidebarProps> = ({
                       <div className="progress-voxel-fill" style={{ width: `${collectedPct}%` }} />
                     </div>
                   </div>
+                )}
+
+                {onOpenCommunity && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCommunity(country.id)}
+                    style={{
+                      marginTop: '10px',
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(99, 102, 241, 0.14))',
+                      border: '1px solid rgba(56, 189, 248, 0.34)',
+                      color: '#e0f2fe',
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                    title={`Open ${getGeoCommunityById(country.id).displayTag} community discussions`}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+                      <MessageSquare size={13} color="#38bdf8" style={{ flexShrink: 0 }} />
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        Join <strong style={{ color: '#7dd3fc' }}>{getGeoCommunityById(country.id).displayTag}</strong> Forum
+                      </span>
+                    </span>
+                    <ChevronRight size={13} color="#7dd3fc" style={{ flexShrink: 0 }} />
+                  </button>
                 )}
               </div>
 

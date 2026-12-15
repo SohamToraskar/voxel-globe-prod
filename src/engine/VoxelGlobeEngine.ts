@@ -143,6 +143,7 @@ export interface VoxelGlobeCallbacks {
   onSelectISS?: () => void;
   onISSFollowChange?: (following: boolean) => void;
   onTelemetry?: (telemetry: GlobeTelemetry) => void;
+  onReady?: () => void;
 }
 
 export class VoxelGlobeEngine {
@@ -243,6 +244,8 @@ export class VoxelGlobeEngine {
   private rafId = 0;
   private clock = new THREE.Clock();
   private disposed = false;
+  private paused = false;
+  private hasRenderedFirstFrame = false;
 
   // Cached country border polylines
   private countryPolylineCache = new Map<string, BorderPolyline[]>();
@@ -2572,8 +2575,29 @@ export class VoxelGlobeEngine {
 
   private cleanupEvents: () => void = () => {};
 
+  /** Pause/resume the WebGL render loop cleanly when full-screen overlays (like the G/ Community Forum) cover the globe. */
+  public setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+    } else if (!this.disposed) {
+      // Reset clock delta so resuming has zero time-jump stutter
+      this.clock.getDelta();
+      if (!this.rafId) {
+        this.animate();
+      }
+    }
+  }
+
   private animate = () => {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) {
+      this.rafId = 0;
+      return;
+    }
     this.rafId = requestAnimationFrame(this.animate);
 
     const delta = Math.min(this.clock.getDelta(), 0.05);
@@ -3006,6 +3030,10 @@ export class VoxelGlobeEngine {
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    if (!this.hasRenderedFirstFrame) {
+      this.hasRenderedFirstFrame = true;
+      this.callbacks.onReady?.();
+    }
 
     // Throttled (~8 Hz) telemetry broadcast, only when the rounded values change
     if (this.callbacks.onTelemetry && elapsed - this.lastTelemetryAt > 0.12) {

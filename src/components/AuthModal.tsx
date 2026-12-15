@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, User, LogIn, UserPlus, LogOut, Cloud, Trophy, Award, Check } from 'lucide-react';
+import { X, User, LogIn, UserPlus, LogOut, Cloud, Trophy, Award, Check, Sparkles } from 'lucide-react';
 import type { ExplorerUser } from '../types/globe';
 import {
   fetchAuthProviders,
@@ -10,6 +10,8 @@ import {
   type AuthSessionResponse,
 } from '../api/client';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { VoxelAvatar } from './VoxelAvatar';
+import { HomeFlagPicker } from './HomeFlagPicker';
 
 const GoogleMark: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
@@ -43,8 +45,6 @@ const AVATAR_SWATCHES = [
   '#eab308',
 ];
 
-const FLAG_CHOICES = ['🌍', '🇮🇳', '🇺🇸', '🇬🇧', '🇫🇷', '🇯🇵', '🇩🇪', '🇨🇦', '🇦🇺', '🇧🇷', '🇰🇷', '🇮🇹', '🇪🇸', '🇳🇱', '🇸🇬', '🇦🇪'];
-
 interface AuthModalProps {
   user: ExplorerUser | null;
   unlockedCount: number;
@@ -52,6 +52,7 @@ interface AuthModalProps {
   syncing: boolean;
   initialNotice?: { kind: 'error' | 'success'; message: string } | null;
   onAuthSuccess: (session: AuthSessionResponse) => void;
+  onOpenMyProfile?: () => void;
   onLogout: () => Promise<void>;
   onClose: () => void;
 }
@@ -63,6 +64,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   syncing,
   initialNotice,
   onAuthSuccess,
+  onOpenMyProfile,
   onLogout,
   onClose,
 }) => {
@@ -70,7 +72,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
-  const [avatarLoadError, setAvatarLoadError] = useState(false);
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
@@ -107,10 +108,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setError(null);
     }
   }, [initialNotice]);
-
-  useEffect(() => {
-    setAvatarLoadError(false);
-  }, [user?.avatarUrl]);
 
   useEffect(() => {
     let active = true;
@@ -252,38 +249,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: user ? `${user.avatarColor}28` : 'rgba(56, 189, 248, 0.2)',
-                border: `1px solid ${user ? user.avatarColor : 'rgba(56, 189, 248, 0.45)'}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: user ? user.avatarColor : '#7dd3fc',
-                fontWeight: 700,
-                fontSize: '13px',
-                overflow: 'hidden',
-              }}
-            >
-              {user ? (
-                user.avatarUrl && !avatarLoadError ? (
-                  <img
-                    src={user.avatarUrl}
-                    alt={user.displayName}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarLoadError(true)}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                  />
-                ) : (
-                  user.initials
-                )
-              ) : (
+            {user ? (
+              <VoxelAvatar
+                config={user.avatarConfig}
+                photoUrl={user.avatarUrl}
+                seed={user.username}
+                size={40}
+                alt={user.displayName}
+                borderColor={user.avatarColor}
+              />
+            ) : (
+              <div
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '10px',
+                  background: 'rgba(56, 189, 248, 0.2)',
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#7dd3fc',
+                }}
+              >
                 <User size={18} />
-              )}
-            </div>
+              </div>
+            )}
             <div>
               <h2 style={{ fontFamily: 'var(--font-display)', fontSize: isSm ? '16px' : '18px', fontWeight: 700 }}>
                 {user ? 'Explorer Passport' : 'Voxel Globe Account'}
@@ -347,6 +338,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>{syncing ? 'Syncing...' : 'Total XP'}</div>
                 </div>
               </div>
+
+              {onOpenMyProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMyProfile();
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    padding: '10px 14px',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    color: '#fff',
+                    background: 'linear-gradient(135deg, #0284c7, #4f46e5)',
+                    border: '1px solid rgba(125, 211, 252, 0.5)',
+                  }}
+                >
+                  <Sparkles size={14} />
+                  <span>Open My Profile, Avatar Studio & Reward Log</span>
+                </button>
+              )}
 
               {/* Google Connection Status */}
               {successBanner && (
@@ -444,25 +461,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 <div>
                   <label style={labelStyle}>Home Flag</label>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {FLAG_CHOICES.map((f) => (
-                      <button
-                        type="button"
-                        key={f}
-                        onClick={() => setEditFlag(f)}
-                        style={{
-                          width: '34px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          fontSize: '16px',
-                          background: editFlag === f ? 'rgba(56, 189, 248, 0.25)' : 'rgba(15, 23, 42, 0.65)',
-                          border: editFlag === f ? '1px solid #38bdf8' : '1px solid rgba(148, 197, 255, 0.16)',
-                        }}
-                      >
-                        {f}
-                      </button>
-                    ))}
-                  </div>
+                  <HomeFlagPicker value={editFlag} onChange={setEditFlag} ariaLabel="Home Flag" />
                 </div>
 
                 <div>
@@ -788,25 +787,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                   <div>
                     <label style={labelStyle}>Home Flag</label>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                      {FLAG_CHOICES.map((f) => (
-                        <button
-                          type="button"
-                          key={f}
-                          onClick={() => setHomeFlag(f)}
-                          style={{
-                            width: '32px',
-                            height: '30px',
-                            borderRadius: '8px',
-                            fontSize: '15px',
-                            background: homeFlag === f ? 'rgba(56, 189, 248, 0.25)' : 'rgba(15, 23, 42, 0.65)',
-                            border: homeFlag === f ? '1px solid #38bdf8' : '1px solid rgba(148, 197, 255, 0.16)',
-                          }}
-                        >
-                          {f}
-                        </button>
-                      ))}
-                    </div>
+                    <HomeFlagPicker value={homeFlag} onChange={setHomeFlag} ariaLabel="Home Flag" />
                   </div>
                   <div>
                     <label style={labelStyle}>Avatar Color</label>

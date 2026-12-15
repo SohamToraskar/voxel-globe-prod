@@ -13,6 +13,8 @@ import {
   ShieldCheck,
   ChevronDown,
   ChevronUp,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 import { MonumentData } from '../types/globe';
 import { MonumentPreviewEngine } from '../engine/MonumentPreviewEngine';
@@ -22,9 +24,21 @@ import { useIsMobileViewport } from '../hooks/useMediaQuery';
 interface RightMonumentSidebarProps {
   monument: MonumentData | null;
   isUnlocked: boolean;
+  dailyBadgesRemaining: number;
+  dailyBadgeLimit: number;
   onCollectBadge: (monument: MonumentData) => void;
+  onUndoBadge: (monument: MonumentData) => void;
   onOpen3DMode: (monument: MonumentData) => void;
   onClose: () => void;
+}
+
+function formatUtcResetCountdown(): string {
+  const now = new Date();
+  const nextMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  const diffMin = Math.max(1, Math.ceil((nextMidnight - now.getTime()) / 60_000));
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
 }
 
 function formatCoord(lat: number, lon: number): string {
@@ -36,7 +50,10 @@ function formatCoord(lat: number, lon: number): string {
 export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
   monument,
   isUnlocked,
+  dailyBadgesRemaining,
+  dailyBadgeLimit,
   onCollectBadge,
+  onUndoBadge,
   onOpen3DMode,
   onClose,
 }) => {
@@ -498,32 +515,129 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
               <span>Explore 3D</span>
             </button>
 
-            <button
-              onClick={() => onCollectBadge(monument)}
-              disabled={isUnlocked}
+            {isUnlocked ? (
+              <div style={{ display: 'flex', gap: '4px', minWidth: 0 }}>
+                <div
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '9px 8px',
+                    background: 'linear-gradient(180deg, rgba(22, 163, 74, 0.35), rgba(20, 83, 45, 0.5))',
+                    border: '2px solid #4ade80',
+                    color: '#86efac',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    boxShadow:
+                      'inset 2px 2px 0 rgba(255, 255, 255, 0.25), inset -2px -2px 0 rgba(2, 6, 18, 0.7), 3px 3px 0 #02050f',
+                  }}
+                >
+                  <CheckCircle2 size={14} />
+                  <span>Collected</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUndoBadge(monument)}
+                  title="Collected by mistake? Undo this badge"
+                  aria-label="Undo collected badge"
+                  style={{
+                    padding: '0 9px',
+                    background: 'rgba(15, 23, 42, 0.85)',
+                    border: '2px solid rgba(148, 163, 184, 0.45)',
+                    color: '#cbd5e1',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => onCollectBadge(monument)}
+                style={{
+                  padding: '9px 10px',
+                  background:
+                    dailyBadgesRemaining <= 0
+                      ? 'linear-gradient(180deg, rgba(51, 65, 85, 0.55), rgba(15, 23, 42, 0.72))'
+                      : 'linear-gradient(180deg, rgba(217, 119, 6, 0.42), rgba(146, 64, 14, 0.5))',
+                  border:
+                    dailyBadgesRemaining <= 0
+                      ? '2px solid rgba(148, 163, 184, 0.45)'
+                      : '2px solid #fbbf24',
+                  color: dailyBadgesRemaining <= 0 ? '#cbd5e1' : '#fef08a',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  boxShadow:
+                    'inset 2px 2px 0 rgba(255, 255, 255, 0.25), inset -2px -2px 0 rgba(2, 6, 18, 0.7), 3px 3px 0 #02050f',
+                  cursor: 'pointer',
+                }}
+                title={
+                  dailyBadgesRemaining <= 0
+                    ? `Daily badge limit reached (${dailyBadgeLimit}/${dailyBadgeLimit}). Resets in ${formatUtcResetCountdown()}.`
+                    : undefined
+                }
+              >
+                {dailyBadgesRemaining <= 0 ? <Clock size={14} /> : <Award size={14} />}
+                <span>
+                  {dailyBadgesRemaining <= 0
+                    ? `Limit (${dailyBadgeLimit}/${dailyBadgeLimit})`
+                    : 'Collect Badge'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Daily Badge Quota Indicator */}
+          <div
+            style={{
+              marginTop: '7px',
+              padding: '6px 10px',
+              background:
+                dailyBadgesRemaining <= 0
+                  ? 'rgba(245, 158, 11, 0.12)'
+                  : 'rgba(15, 23, 42, 0.56)',
+              border:
+                dailyBadgesRemaining <= 0
+                  ? '1px solid rgba(251, 191, 36, 0.35)'
+                  : '1px solid rgba(148, 197, 255, 0.12)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              fontSize: '10.5px',
+            }}
+          >
+            <span style={{ color: dailyBadgesRemaining <= 0 ? '#fde68a' : '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <Clock size={11} color={dailyBadgesRemaining <= 0 ? '#fbbf24' : '#7dd3fc'} />
+              {dailyBadgesRemaining <= 0
+                ? `Daily cap reached • Come back in ${formatUtcResetCountdown()}`
+                : 'Daily badge allowance'}
+            </span>
+            <span
               style={{
-                padding: '9px 10px',
-                background: isUnlocked
-                  ? 'linear-gradient(180deg, rgba(22, 163, 74, 0.35), rgba(20, 83, 45, 0.5))'
-                  : 'linear-gradient(180deg, rgba(217, 119, 6, 0.42), rgba(146, 64, 14, 0.5))',
-                border: isUnlocked ? '2px solid #4ade80' : '2px solid #fbbf24',
-                color: isUnlocked ? '#86efac' : '#fef08a',
-                fontSize: '12px',
+                fontFamily: 'var(--font-mono)',
                 fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                boxShadow:
-                  'inset 2px 2px 0 rgba(255, 255, 255, 0.25), inset -2px -2px 0 rgba(2, 6, 18, 0.7), 3px 3px 0 #02050f',
-                cursor: isUnlocked ? 'default' : 'pointer',
+                color: dailyBadgesRemaining <= 0 ? '#fbbf24' : '#7dd3fc',
+                whiteSpace: 'nowrap',
               }}
             >
-              {isUnlocked ? <CheckCircle2 size={14} /> : <Award size={14} />}
-              <span>{isUnlocked ? 'Collected' : 'Collect Badge'}</span>
-            </button>
+              {dailyBadgesRemaining}/{dailyBadgeLimit} left
+            </span>
           </div>
 
           {/* Audio Guide Button & Live Transcript */}
