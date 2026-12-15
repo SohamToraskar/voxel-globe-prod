@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import express, { type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
@@ -84,6 +85,53 @@ function sanitizeDisplayName(raw: unknown): string | null {
 function sanitizeColor(raw: unknown): string {
   if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
   return AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+}
+
+function sanitizeAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length > 500 || !/^https:\/\//i.test(trimmed)) return null;
+  return trimmed;
+}
+
+const GOOGLE_OAUTH_COOKIE = 'vg_google_oauth';
+
+function isGoogleOAuthConfigured(): boolean {
+  return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+}
+
+function getGoogleRedirectUri(req: Request): string {
+  const explicit = process.env.GOOGLE_CALLBACK_URL?.trim();
+  if (explicit) return explicit;
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const proto = forwardedProto || req.protocol || 'http';
+  const forwardedHost = req.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}/api/auth/google/callback`;
+}
+
+async function generateUniqueUsername(displayName: string, email: string): Promise<string> {
+  const emailPrefix = email.split('@')[0] ?? 'explorer';
+  const rawBase = (displayName || emailPrefix)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
+
+  let base = rawBase.slice(0, 18);
+  if (base.length < 3) {
+    base = `explorer_${base}`.slice(0, 18);
+  }
+
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const candidate =
+      attempt === 0 ? base : `${base.slice(0, 18)}_${crypto.randomBytes(2).toString('hex')}`;
+    const exists = await pool.query(`SELECT 1 FROM users WHERE username = $1 LIMIT 1`, [candidate]);
+    if (exists.rowCount === 0) return candidate;
+  }
+  return `explorer_${crypto.randomBytes(4).toString('hex')}`;
 }
 
 function sanitizeFlag(raw: unknown): string {
@@ -214,6 +262,8 @@ async function loadUserProgressPayload(userId: string) {
     display_name: string;
     email: string;
     avatar_color: string;
+    avatar_url: string | null;
+    google_id: string | null;
     home_flag: string;
     unlocked_monuments: string[];
     quiz_state: QuizStatePayload;
@@ -223,7 +273,7 @@ async function loadUserProgressPayload(userId: string) {
     unlocked_count: number;
     created_at: Date;
   }>(
-    `SELECT id, username, display_name, email, avatar_color, home_flag,
+    `SELECT id, username, display_name, email, avatar_color, avatar_url, google_id, home_flag,
             unlocked_monuments, quiz_state, quest_xp, extra_xp, total_xp,
             unlocked_count, created_at
      FROM users WHERE id = $1`,
@@ -260,6 +310,8 @@ async function loadUserProgressPayload(userId: string) {
       displayName: user.display_name,
       email: user.email,
       avatarColor: user.avatar_color,
+      avatarUrl: user.avatar_url,
+      hasGoogle: Boolean(user.google_id),
       homeFlag: user.home_flag,
       initials: makeInitials(user.display_name, user.username),
       totalXp: user.total_xp,
@@ -329,6 +381,246 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 });
 
 /* ---------------- Auth ---------------- */
+app.get('/api/auth/providers', (_req: Request, res: Response) => {
+  res.json({
+    google: isGoogleOAuthConfigured(),
+  });
+});
+
+app.get('/api/auth/google', authLimiter, (req: Request, res: Response) => {
+  if (!isGoogleOAuthConfigured()) {
+    res.redirect('/?auth_error=google_not_configured');
+    return;
+  }
+
+  const clientId = process.env.GOOGLE_CLIENT_ID!.trim();
+  const redirectUri = getGoogleRedirectUri(req);
+  const state = crypto.randomBytes(32).toString('hex');
+  const codeVerifier = crypto.randomBytes(32).toString('base64url');
+  const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+
+  const isHttps = req.secure || req.get('x-forwarded-proto') === 'https';
+  const cookiePayload = Buffer.from(
+    JSON.stringify({ state, codeVerifier, redirectUri }),
+    'utf-8'
+  ).toString('base64url');
+
+  res.cookie(GOOGLE_OAUTH_COOKIE, cookiePayload, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isHttps,
+    maxAge: 10 * 60 * 1000,
+    path: '/api/auth/google',
+  });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account',
+  });
+
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Response) => {
+  const isHttps = req.secure || req.get('x-forwarded-proto') === 'https';
+  const clearOAuthCookie = () => {
+    res.clearCookie(GOOGLE_OAUTH_COOKIE, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+      path: '/api/auth/google',
+    });
+  };
+
+  try {
+    if (!isGoogleOAuthConfigured()) {
+      clearOAuthCookie();
+      res.redirect('/?auth_error=google_not_configured');
+      return;
+    }
+
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : null;
+    if (oauthError) {
+      clearOAuthCookie();
+      res.redirect(oauthError === 'access_denied' ? '/?auth_error=google_cancelled' : '/?auth_error=google_failed');
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const returnedState = typeof req.query.state === 'string' ? req.query.state : '';
+    const rawCookie = typeof req.cookies?.[GOOGLE_OAUTH_COOKIE] === 'string' ? req.cookies[GOOGLE_OAUTH_COOKIE] : '';
+    clearOAuthCookie();
+
+    if (!code || !returnedState || !rawCookie) {
+      res.redirect('/?auth_error=google_expired');
+      return;
+    }
+
+    let parsed: { state?: string; codeVerifier?: string; redirectUri?: string };
+    try {
+      parsed = JSON.parse(Buffer.from(rawCookie, 'base64url').toString('utf-8')) as {
+        state?: string;
+        codeVerifier?: string;
+        redirectUri?: string;
+      };
+    } catch {
+      res.redirect('/?auth_error=google_expired');
+      return;
+    }
+
+    const expectedState = typeof parsed.state === 'string' ? parsed.state : '';
+    const codeVerifier = typeof parsed.codeVerifier === 'string' ? parsed.codeVerifier : '';
+    const redirectUri = typeof parsed.redirectUri === 'string' ? parsed.redirectUri : getGoogleRedirectUri(req);
+
+    const a = Buffer.from(returnedState, 'utf-8');
+    const b = Buffer.from(expectedState, 'utf-8');
+    if (a.length === 0 || a.length !== b.length || !crypto.timingSafeEqual(a, b) || !codeVerifier) {
+      res.redirect('/?auth_error=google_expired');
+      return;
+    }
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: process.env.GOOGLE_CLIENT_ID!.trim(),
+        client_secret: process.env.GOOGLE_CLIENT_SECRET!.trim(),
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+        code_verifier: codeVerifier,
+      }).toString(),
+    });
+
+    if (!tokenRes.ok) {
+      console.error('Google token exchange failed:', tokenRes.status, await tokenRes.text().catch(() => ''));
+      res.redirect('/?auth_error=google_failed');
+      return;
+    }
+
+    const tokenData = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenData.access_token) {
+      res.redirect('/?auth_error=google_failed');
+      return;
+    }
+
+    const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+
+    if (!profileRes.ok) {
+      console.error('Google userinfo failed:', profileRes.status);
+      res.redirect('/?auth_error=google_failed');
+      return;
+    }
+
+    const profile = (await profileRes.json()) as {
+      sub?: unknown;
+      email?: unknown;
+      email_verified?: unknown;
+      name?: unknown;
+      given_name?: unknown;
+      picture?: unknown;
+    };
+
+    const googleId = typeof profile.sub === 'string' ? profile.sub.trim() : '';
+    const email = sanitizeEmail(profile.email);
+    const emailVerified = profile.email_verified === true;
+    const rawName = typeof profile.name === 'string' ? profile.name : typeof profile.given_name === 'string' ? profile.given_name : '';
+    const displayName = sanitizeDisplayName(rawName) ?? (email ? email.split('@')[0].slice(0, 40) : 'Explorer');
+    const avatarUrl = sanitizeAvatarUrl(profile.picture);
+
+    if (!googleId || !email || !emailVerified) {
+      res.redirect('/?auth_error=google_unverified');
+      return;
+    }
+
+    // If the visitor is already signed in, link Google directly to their active account
+    if (req.user) {
+      const conflictRes = await pool.query<{ id: string }>(
+        `SELECT id FROM users WHERE google_id = $1 AND id <> $2 LIMIT 1`,
+        [googleId, req.user.id]
+      );
+      if (conflictRes.rows[0]) {
+        res.redirect('/?auth_error=google_already_linked');
+        return;
+      }
+      await pool.query(
+        `UPDATE users
+         SET google_id = $2,
+             avatar_url = COALESCE($3, avatar_url),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [req.user.id, googleId, avatarUrl]
+      );
+      res.redirect('/?auth=google_linked');
+      return;
+    }
+
+    // 1. Check existing account by Google ID
+    let userId: string | null = null;
+    const byGoogle = await pool.query<{ id: string }>(
+      `SELECT id FROM users WHERE google_id = $1 LIMIT 1`,
+      [googleId]
+    );
+    if (byGoogle.rows[0]) {
+      userId = byGoogle.rows[0].id;
+      if (avatarUrl) {
+        await pool.query(
+          `UPDATE users SET avatar_url = $2, updated_at = NOW() WHERE id = $1`,
+          [userId, avatarUrl]
+        );
+      }
+    } else {
+      // 2. Link existing verified-email Explorer account if one already exists
+      const byEmail = await pool.query<{ id: string }>(
+        `SELECT id FROM users WHERE email = $1 LIMIT 1`,
+        [email]
+      );
+      if (byEmail.rows[0]) {
+        userId = byEmail.rows[0].id;
+        await pool.query(
+          `UPDATE users
+           SET google_id = $2,
+               avatar_url = COALESCE(avatar_url, $3),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [userId, googleId, avatarUrl]
+        );
+      } else {
+        // 3. Auto-provision new Explorer Passport for this Google account
+        const username = await generateUniqueUsername(displayName, email);
+        const avatarColor = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+        const inserted = await pool.query<{ id: string }>(
+          `INSERT INTO users (username, display_name, email, password_hash, google_id, avatar_url, avatar_color, home_flag)
+           VALUES ($1, $2, $3, NULL, $4, $5, $6, '🌍')
+           RETURNING id`,
+          [username, displayName, email, googleId, avatarUrl, avatarColor]
+        );
+        userId = inserted.rows[0].id;
+      }
+    }
+
+    const todayKey = new Date().toISOString().slice(0, 10);
+    await awardServerXp(userId, 'daily_visit', `daily_visit:${todayKey}`, 10);
+
+    const { token, expiresAt } = await createSession(userId);
+    setSessionCookie(req, res, token, expiresAt);
+
+    res.redirect('/?auth=google_success');
+  } catch (err) {
+    console.error('Google OAuth callback error:', err);
+    clearOAuthCookie();
+    res.redirect('/?auth_error=google_failed');
+  }
+});
+
 app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) => {
   try {
     const username = sanitizeUsername(req.body?.username);
@@ -401,12 +693,16 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     }
 
     const cleanedHandle = rawId.replace(/^@+/, '');
-    const userRes = await pool.query<{ id: string; password_hash: string }>(
-      `SELECT id, password_hash FROM users WHERE email = $1 OR username = $2 LIMIT 1`,
+    const userRes = await pool.query<{ id: string; password_hash: string | null; google_id: string | null }>(
+      `SELECT id, password_hash, google_id FROM users WHERE email = $1 OR username = $2 LIMIT 1`,
       [rawId, cleanedHandle]
     );
     const row = userRes.rows[0];
-    if (!row || !(await verifyPassword(password, row.password_hash))) {
+    if (row && !row.password_hash && row.google_id) {
+      res.status(401).json({ error: 'This account uses Google Sign-In. Click "Continue with Google" to sign in.' });
+      return;
+    }
+    if (!row || !row.password_hash || !(await verifyPassword(password, row.password_hash))) {
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }

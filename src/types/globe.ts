@@ -157,6 +157,8 @@ export interface ExplorerUser {
   displayName: string;
   email: string;
   avatarColor: string;
+  avatarUrl?: string | null;
+  hasGoogle?: boolean;
   homeFlag: string;
   initials: string;
   totalXp: number;

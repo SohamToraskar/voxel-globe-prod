@@ -181,6 +181,7 @@ export const App: React.FC = () => {
   const [currentUserRank, setCurrentUserRank] = useState<number | null>(null);
   const [user, setUser] = useState<ExplorerUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authNotice, setAuthNotice] = useState<{ kind: 'error' | 'success'; message: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const hydratedServerRef = useRef(false);
 
@@ -262,9 +263,38 @@ export const App: React.FC = () => {
     await refreshCommunityAndLeaderboard();
   }, [refreshCommunityAndLeaderboard]);
 
-  // Initial load: check existing session, live posts, and leaderboard
+  // Initial load: check existing session, handle Google OAuth redirect params, live posts, and leaderboard
   useEffect(() => {
     let cancelled = false;
+
+    const params = new URLSearchParams(window.location.search);
+    const authStatus = params.get('auth');
+    const authError = params.get('auth_error');
+    if (authStatus || authError) {
+      params.delete('auth');
+      params.delete('auth_error');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    if (authError) {
+      const errorMessages: Record<string, string> = {
+        google_cancelled: 'Google sign-in was cancelled. You can try again anytime.',
+        google_not_configured:
+          'Google Sign-In is not configured on this server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to server/.env.',
+        google_expired: 'Google sign-in session expired. Please click "Continue with Google" again.',
+        google_unverified: 'Your Google account email must be verified to sign in.',
+        google_already_linked: 'That Google account is already linked to another Explorer Passport.',
+        google_failed: 'Google sign-in could not be completed. Please try again.',
+      };
+      setAuthNotice({
+        kind: 'error',
+        message: errorMessages[authError] ?? 'Google sign-in could not be completed. Please try again.',
+      });
+      setAuthModalOpen(true);
+    }
+
     (async () => {
       try {
         const session = await fetchMe();
@@ -281,9 +311,27 @@ export const App: React.FC = () => {
             quizState: getQuizState(),
             questXp: xpSummary.quests,
           });
+          const activeUser = !cancelled && synced.user ? synced.user : session.user;
           if (!cancelled && synced.user) {
             setUser(synced.user);
             setCurrentUserRank(synced.user.rank);
+          }
+          if (!cancelled && (authStatus === 'google_success' || authStatus === 'google_linked')) {
+            playSfx('badge');
+            if (authStatus === 'google_linked') {
+              setAuthNotice({
+                kind: 'success',
+                message: 'Google account linked to your Explorer Passport!',
+              });
+              setAuthModalOpen(true);
+            } else {
+              setBadgeToast({
+                badgeName: 'Signed in with Google',
+                monumentName: `Welcome, ${activeUser.displayName} (@${activeUser.username}) — progress synced`,
+                xp: activeUser.totalXp,
+              });
+              window.setTimeout(() => setBadgeToast(null), 4200);
+            }
           }
         }
       } catch {
@@ -1019,9 +1067,13 @@ export const App: React.FC = () => {
           unlockedCount={unlockedIds.size}
           totalXp={totalXp}
           syncing={syncing}
+          initialNotice={authNotice}
           onAuthSuccess={handleAuthSuccess}
           onLogout={handleLogout}
-          onClose={() => setAuthModalOpen(false)}
+          onClose={() => {
+            setAuthModalOpen(false);
+            setAuthNotice(null);
+          }}
         />
       )}
     </div>

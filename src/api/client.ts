@@ -39,6 +39,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export const GOOGLE_AUTH_URL = '/api/auth/google';
+
+export function fetchAuthProviders(): Promise<{ google: boolean }> {
+  return apiFetch<{ google: boolean }>('/api/auth/providers');
+}
+
 export function fetchMe(): Promise<AuthSessionResponse> {
   return apiFetch<AuthSessionResponse>('/api/auth/me');
 }

@@ -12,6 +12,8 @@ export interface AuthenticatedUser {
   displayName: string;
   email: string;
   avatarColor: string;
+  avatarUrl: string | null;
+  hasGoogle: boolean;
   homeFlag: string;
   totalXp: number;
   unlockedCount: number;
@@ -115,13 +117,15 @@ export async function attachUser(req: Request, _res: Response, next: NextFunctio
       display_name: string;
       email: string;
       avatar_color: string;
+      avatar_url: string | null;
+      google_id: string | null;
       home_flag: string;
       total_xp: number;
       unlocked_count: number;
       created_at: Date;
     }>(
       `SELECT u.id, u.username, u.display_name, u.email, u.avatar_color,
-              u.home_flag, u.total_xp, u.unlocked_count, u.created_at
+              u.avatar_url, u.google_id, u.home_flag, u.total_xp, u.unlocked_count, u.created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
@@ -135,6 +139,8 @@ export async function attachUser(req: Request, _res: Response, next: NextFunctio
         displayName: row.display_name,
         email: row.email,
         avatarColor: row.avatar_color,
+        avatarUrl: row.avatar_url,
+        hasGoogle: Boolean(row.google_id),
         homeFlag: row.home_flag,
         totalXp: row.total_xp,
         unlockedCount: row.unlocked_count,

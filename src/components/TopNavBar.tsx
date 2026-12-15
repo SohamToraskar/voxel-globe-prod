@@ -185,6 +185,7 @@ const TOP_NAV_STYLES = `
   font-size: 10px;
   font-weight: 800;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .tnb-mobile-search-btn {
@@ -1003,7 +1004,16 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
                     color: user.avatarColor,
                   }}
                 >
-                  {user.initials}
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.displayName}
+                      referrerPolicy="no-referrer"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
+                  ) : (
+                    user.initials
+                  )}
                 </span>
                 <span className="tnb-account-label">@{user.username}</span>
               </>

@@ -103,7 +103,9 @@ export async function initDatabase(): Promise<void> {
       username TEXT UNIQUE NOT NULL,
       display_name TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
-      password_hash TEXT NOT NULL,
+      password_hash TEXT,
+      google_id TEXT UNIQUE,
+      avatar_url TEXT,
       avatar_color TEXT NOT NULL DEFAULT '#38bdf8',
       home_flag TEXT NOT NULL DEFAULT '🌍',
       unlocked_monuments JSONB NOT NULL DEFAULT '["eiffel-tower"]'::jsonb,
@@ -120,6 +122,16 @@ export async function initDatabase(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_users_leaderboard
       ON users (total_xp DESC, unlocked_count DESC, created_at ASC);
+  `);
+
+  // Idempotent migrations for Google OAuth sign-in support on existing databases
+  await pool.query(`ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id TEXT;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id
+      ON users (google_id)
+      WHERE google_id IS NOT NULL;
   `);
 
   await pool.query(`

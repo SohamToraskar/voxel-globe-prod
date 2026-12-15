@@ -1,8 +1,36 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, User, LogIn, UserPlus, LogOut, Cloud, Trophy, Award, Check } from 'lucide-react';
 import type { ExplorerUser } from '../types/globe';
-import { loginAccount, registerAccount, updateProfile, type AuthSessionResponse } from '../api/client';
+import {
+  fetchAuthProviders,
+  GOOGLE_AUTH_URL,
+  loginAccount,
+  registerAccount,
+  updateProfile,
+  type AuthSessionResponse,
+} from '../api/client';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+
+const GoogleMark: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <path
+      fill="#4285F4"
+      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.87-3c-1.07.72-2.45 1.14-4.08 1.14-3.14 0-5.8-2.12-6.75-4.97H1.25v3.1A12 12 0 0 0 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.25 14.26A7.2 7.2 0 0 1 4.88 12c0-.78.14-1.54.37-2.26v-3.1H1.25a12 12 0 0 0 0 10.72l4-3.1Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.45-3.45C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.25 6.64l4 3.1C6.2 6.89 8.86 4.77 12 4.77Z"
+    />
+  </svg>
+);
 
 const AVATAR_SWATCHES = [
   '#38bdf8',
@@ -22,6 +50,7 @@ interface AuthModalProps {
   unlockedCount: number;
   totalXp: number;
   syncing: boolean;
+  initialNotice?: { kind: 'error' | 'success'; message: string } | null;
   onAuthSuccess: (session: AuthSessionResponse) => void;
   onLogout: () => Promise<void>;
   onClose: () => void;
@@ -32,12 +61,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   unlockedCount,
   totalXp,
   syncing,
+  initialNotice,
   onAuthSuccess,
   onLogout,
   onClose,
 }) => {
   const isSm = useMediaQuery('(max-width: 639px)');
-  const [mode, setMode] = useState<'login' | 'register'>('register');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
@@ -58,7 +91,53 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    initialNotice?.kind === 'error' ? initialNotice.message : null
+  );
+  const [successBanner, setSuccessBanner] = useState<string | null>(
+    initialNotice?.kind === 'success' ? initialNotice.message : null
+  );
+
+  useEffect(() => {
+    if (initialNotice?.kind === 'error') {
+      setError(initialNotice.message);
+      setSuccessBanner(null);
+    } else if (initialNotice?.kind === 'success') {
+      setSuccessBanner(initialNotice.message);
+      setError(null);
+    }
+  }, [initialNotice]);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [user?.avatarUrl]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAuthProviders()
+      .then((res) => {
+        if (active) setGoogleEnabled(Boolean(res.google));
+      })
+      .catch(() => {
+        if (active) setGoogleEnabled(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGoogleSignIn = () => {
+    setError(null);
+    setSuccessBanner(null);
+    if (googleEnabled === false) {
+      setError(
+        'Google Sign-In is not configured on this server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to server/.env and restart the API.'
+      );
+      return;
+    }
+    setGoogleBusy(true);
+    window.location.assign(GOOGLE_AUTH_URL);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,9 +265,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 color: user ? user.avatarColor : '#7dd3fc',
                 fontWeight: 700,
                 fontSize: '13px',
+                overflow: 'hidden',
               }}
             >
-              {user ? user.initials : <User size={18} />}
+              {user ? (
+                user.avatarUrl && !avatarLoadError ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.displayName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarLoadError(true)}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                  />
+                ) : (
+                  user.initials
+                )
+              ) : (
+                <User size={18} />
+              )}
             </div>
             <div>
               <h2 style={{ fontFamily: 'var(--font-display)', fontSize: isSm ? '16px' : '18px', fontWeight: 700 }}>
@@ -252,6 +346,86 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <div style={{ fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>{totalXp.toLocaleString()}</div>
                   <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>{syncing ? 'Syncing...' : 'Total XP'}</div>
                 </div>
+              </div>
+
+              {/* Google Connection Status */}
+              {successBanner && (
+                <div
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: '10px',
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    color: '#a7f3d0',
+                    fontSize: '12px',
+                  }}
+                >
+                  {successBanner}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  padding: '10px 12px',
+                  borderRadius: '11px',
+                  background: 'rgba(15, 23, 42, 0.65)',
+                  border: '1px solid rgba(148, 197, 255, 0.16)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                  <GoogleMark size={17} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#f1f5f9' }}>
+                      {user.hasGoogle ? 'Google Account Linked' : 'Google Sign-In'}
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      {user.hasGoogle
+                        ? 'One-click sign-in active for this passport'
+                        : 'Link Google for one-click sign-in across devices'}
+                    </div>
+                  </div>
+                </div>
+                {user.hasGoogle ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '4px 9px',
+                      borderRadius: '999px',
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      border: '1px solid rgba(52, 211, 153, 0.35)',
+                      color: '#6ee7b7',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Check size={12} /> Connected
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={googleBusy || busy}
+                    style={{
+                      padding: '6px 11px',
+                      borderRadius: '8px',
+                      background: '#ffffff',
+                      color: '#0f172a',
+                      fontWeight: 700,
+                      fontSize: '11.5px',
+                      flexShrink: 0,
+                      opacity: googleBusy || busy ? 0.7 : 1,
+                    }}
+                  >
+                    {googleBusy ? 'Connecting...' : 'Link Google'}
+                  </button>
+                )}
               </div>
 
               {/* Edit Profile Form */}
@@ -380,6 +554,73 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           ) : (
             <div>
+              {/* Sync reassurance */}
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(14, 165, 233, 0.1)',
+                  border: '1px solid rgba(56, 189, 248, 0.24)',
+                  fontSize: '11.5px',
+                  color: '#bae6fd',
+                  marginBottom: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <Cloud size={15} style={{ flexShrink: 0 }} />
+                <span>
+                  Your <strong>{unlockedCount} unlocked badges</strong> and <strong>{totalXp.toLocaleString()} XP</strong> on this device will automatically sync when you sign in.
+                </span>
+              </div>
+
+              {/* Primary Google OAuth Button */}
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={googleBusy || busy}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: '11px',
+                  background: '#ffffff',
+                  border: '1px solid rgba(255, 255, 255, 0.9)',
+                  color: '#0f172a',
+                  fontWeight: 700,
+                  fontSize: '13.5px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '10px',
+                  boxShadow: '0 4px 14px rgba(2, 6, 23, 0.35)',
+                  opacity: googleBusy || busy ? 0.75 : 1,
+                  transition: 'transform 0.12s ease, opacity 0.12s ease',
+                }}
+              >
+                <GoogleMark size={18} />
+                <span>{googleBusy ? 'Connecting to Google...' : 'Continue with Google'}</span>
+              </button>
+
+              {/* Divider */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  margin: '14px 0',
+                  color: '#64748b',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.06em',
+                }}
+              >
+                <span style={{ flex: 1, height: '1px', background: 'rgba(148, 197, 255, 0.16)' }} />
+                <span>or with email</span>
+                <span style={{ flex: 1, height: '1px', background: 'rgba(148, 197, 255, 0.16)' }} />
+              </div>
+
               {/* Mode switcher */}
               <div
                 style={{
@@ -390,30 +631,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   background: 'rgba(15, 23, 42, 0.75)',
                   borderRadius: '12px',
                   border: '1px solid rgba(148, 197, 255, 0.14)',
-                  marginBottom: '16px',
+                  marginBottom: '14px',
                 }}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setError(null);
-                  }}
-                  style={{
-                    padding: '8px',
-                    borderRadius: '9px',
-                    fontSize: '12.5px',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                    background: mode === 'register' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
-                    color: mode === 'register' ? '#e0f2fe' : '#94a3b8',
-                  }}
-                >
-                  <UserPlus size={14} /> Create Account
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -435,27 +655,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 >
                   <LogIn size={14} /> Sign In
                 </button>
-              </div>
-
-              {/* Sync reassurance */}
-              <div
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: '10px',
-                  background: 'rgba(14, 165, 233, 0.1)',
-                  border: '1px solid rgba(56, 189, 248, 0.24)',
-                  fontSize: '11.5px',
-                  color: '#bae6fd',
-                  marginBottom: '14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <Cloud size={15} style={{ flexShrink: 0 }} />
-                <span>
-                  Your <strong>{unlockedCount} unlocked badges</strong> and <strong>{totalXp.toLocaleString()} XP</strong> on this device will automatically sync when you sign in.
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setError(null);
+                  }}
+                  style={{
+                    padding: '8px',
+                    borderRadius: '9px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    background: mode === 'register' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+                    color: mode === 'register' ? '#e0f2fe' : '#94a3b8',
+                  }}
+                >
+                  <UserPlus size={14} /> Create Account
+                </button>
               </div>
 
               {mode === 'login' ? (
@@ -640,6 +860,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 </form>
               )}
+
+              <div
+                style={{
+                  marginTop: '14px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid rgba(148, 197, 255, 0.12)',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  color: '#94a3b8',
+                }}
+              >
+                By continuing, you agree to our{' '}
+                <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" style={{ color: '#7dd3fc' }}>
+                  Terms of Service
+                </a>{' '}
+                and{' '}
+                <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" style={{ color: '#7dd3fc' }}>
+                  Privacy Policy
+                </a>
+                .
+              </div>
             </div>
           )}
         </div>
