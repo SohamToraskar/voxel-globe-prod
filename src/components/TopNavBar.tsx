@@ -227,54 +227,59 @@ const TOP_NAV_STYLES = `
     right: 12px;
     max-width: calc(100vw - 24px);
     padding: 0 10px;
-    gap: 10px;
+    gap: 8px;
   }
   .top-nav.tnb-bar .brand-block {
-    gap: 8px;
+    gap: 7px;
     padding: 4px 2px;
   }
   .top-nav.tnb-bar .brand-cube {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
   .top-nav.tnb-bar .brand-title {
-    font-size: 13px;
+    font-size: 12px;
   }
   .top-nav.tnb-bar .brand-sub {
-    font-size: 9px;
+    font-size: 8.5px;
   }
   .top-nav.tnb-bar .nav-links {
-    gap: 4px;
-    padding: 4px;
+    gap: 3px;
+    padding: 3px;
   }
   .top-nav.tnb-bar .nav-link-btn {
-    padding: 6px 8px;
-    font-size: 11px;
-    gap: 5px;
+    padding: 6px 7px;
+    font-size: 10.5px;
+    gap: 4px;
   }
   .top-nav.tnb-bar .top-right-controls {
-    gap: 8px;
+    gap: 6px;
   }
   .top-nav.tnb-bar .search-wrapper {
-    flex: 1 1 170px;
-    min-width: 120px;
-    max-width: 250px;
+    flex: 1 1 130px;
+    min-width: 108px;
+    max-width: 220px;
   }
   .top-nav.tnb-bar .search-input-box {
     padding: 0 8px;
-    gap: 6px;
+    gap: 5px;
     height: 36px;
   }
   .top-nav.tnb-bar .tracker-badge {
     height: 36px;
-    padding: 0 9px;
-    gap: 6px;
+    padding: 0 8px;
+    gap: 5px;
   }
   .top-nav.tnb-bar .tracker-count {
     font-size: 10.5px;
   }
   .top-nav.tnb-bar .tracker-label {
-    font-size: 10px;
+    display: none;
+  }
+  .tnb-account-btn {
+    height: 36px;
+    padding: 0 9px;
+    font-size: 11px;
   }
 }
 
