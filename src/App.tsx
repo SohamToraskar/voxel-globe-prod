@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Gauge, Grid, MessageSquare, Moon, RotateCw, Satellite, Sparkles, Sun, Zap } from 'lucide-react';
+import { Award, Gauge, Grid, MessageSquare, Moon, RotateCw, Satellite, ShieldAlert, Sparkles, Sun, Zap } from 'lucide-react';
 import { VoxelGlobeEngine } from './engine/VoxelGlobeEngine';
 import { playSfx } from './engine/sfx';
 import type { QuizDifficulty, QuizGameId } from './engine/quizStore';
@@ -62,12 +62,20 @@ import { CommunityModal } from './components/CommunityModal';
 import { ExplorerProfileModal } from './components/ExplorerProfileModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { SharePostModal, type ShareTarget } from './components/SharePostModal';
+import { ReportModal, type ReportTarget } from './components/ReportModal';
+import { FeedbackModal } from './components/FeedbackModal';
+import { FirstVisitWelcomeHint, GuestSaveProgressNudge } from './components/GuestOnboardingHints';
+import { detectWebGLSupport } from './components/AppErrorBoundary';
 import { AuthModal } from './components/AuthModal';
 import { useMediaQuery } from './hooks/useMediaQuery';
+
+const LazyAdminDashboard = React.lazy(() => import('./components/AdminDashboard'));
 
 const STORAGE_KEY = 'voxel_globe_unlocked_monuments_v1';
 const DAILY_BADGES_STORAGE_KEY = 'voxel_globe_daily_badges_v1';
 const GFX_STORAGE_KEY = 'voxel_globe_graphics_quality_v1';
+const WELCOME_HINT_SEEN_KEY = 'voxel_globe_welcome_hint_seen_v1';
+const SIGNUP_NUDGE_SEEN_KEY = 'voxel_globe_signup_nudge_count_v1';
 
 function getTodayUtcDay(): string {
   return new Date().toISOString().slice(0, 10);
@@ -164,6 +172,25 @@ export const App: React.FC = () => {
   const [rightCommunityDismissed, setRightCommunityDismissed] = useState(false);
   const [profileUsername, setProfileUsername] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [webglRetryKey, setWebglRetryKey] = useState(0);
+  const [welcomeHintVisible, setWelcomeHintVisible] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(WELCOME_HINT_SEEN_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [guestNudgeOpen, setGuestNudgeOpen] = useState(false);
+  const [moderationNotice, setModerationNotice] = useState<string | null>(null);
+  const [dashboardRequested, setDashboardRequested] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? parseAppRoute(window.location.pathname, window.location.search).kind === 'dashboard'
+      : false
+  );
+  const [authResolved, setAuthResolved] = useState(false);
   const activeCommunityRouteRef = useRef<{ countryId: string; postId: string | null } | null>(null);
   const skipNextHistoryPushRef = useRef(false);
   const profileUsernameRef = useRef<string | null>(null);
@@ -413,7 +440,11 @@ export const App: React.FC = () => {
     const applyLocationRoute = (isPopState: boolean) => {
       const parsed = parseAppRoute(window.location.pathname, window.location.search);
       if (isPopState) skipNextHistoryPushRef.current = true;
-      if (parsed.kind === 'community') {
+      if (parsed.kind === 'dashboard') {
+        setDashboardRequested(true);
+        setProfileUsername(null);
+      } else if (parsed.kind === 'community') {
+        setDashboardRequested(false);
         setProfileUsername(null);
         setCommunityCountryId(parsed.countryId);
         setCommunityLaunchOpts(parsed.postId ? { postId: parsed.postId } : null);
@@ -425,12 +456,14 @@ export const App: React.FC = () => {
           window.history.replaceState({}, '', canonical);
         }
       } else if (parsed.kind === 'profile') {
+        setDashboardRequested(false);
         setProfileUsername(parsed.username);
         const canonical = buildProfilePath(parsed.username);
         if (`${window.location.pathname}${window.location.search}` !== canonical) {
           window.history.replaceState({}, '', canonical);
         }
       } else if (isPopState) {
+        setDashboardRequested(false);
         setProfileUsername(null);
         setCommunityCountryId(null);
         setCommunityLaunchOpts(null);
@@ -451,6 +484,7 @@ export const App: React.FC = () => {
         google_expired: 'Google sign-in session expired. Please click "Continue with Google" again.',
         google_unverified: 'Your Google account email must be verified to sign in.',
         google_already_linked: 'That Google account is already linked to another Explorer Passport.',
+        account_suspended: 'This account has been suspended for violating community guidelines.',
         google_failed: 'Google sign-in could not be completed. Please try again.',
       };
       setAuthNotice({
@@ -503,6 +537,8 @@ export const App: React.FC = () => {
         }
       } catch {
         // Offline / API not reachable yet — guest mode continues smoothly
+      } finally {
+        if (!cancelled) setAuthResolved(true);
       }
       if (!cancelled) {
         await refreshCommunityAndLeaderboard();
@@ -515,8 +551,28 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep browser address bar & page title synced with Profile / G/ Community / Globe
+  const isAdminDashboardOpen = Boolean(dashboardRequested && authResolved && user?.isAdmin);
+
+  // If an unauthorized visitor navigated to /dashboard or /dashaboard, silently clear without any hint
   useEffect(() => {
+    if (authResolved && dashboardRequested && !user?.isAdmin) {
+      setDashboardRequested(false);
+    }
+  }, [authResolved, dashboardRequested, user?.isAdmin]);
+
+  // Keep browser address bar & page title synced with Admin / Profile / G/ Community / Globe
+  useEffect(() => {
+    if (dashboardRequested && !authResolved) {
+      return;
+    }
+    if (isAdminDashboardOpen) {
+      const currentPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (currentPath !== '/dashboard' && currentPath !== '/dashaboard') {
+        navigateUrl('/dashboard');
+      }
+      document.title = 'Admin Dashboard — Voxel Globe';
+      return;
+    }
     if (profileUsername) {
       const clean = profileUsername.replace(/^@/, '');
       navigateUrl(buildProfilePath(clean));
@@ -538,7 +594,17 @@ export const App: React.FC = () => {
       navigateUrl('/');
     }
     document.title = 'Voxel Globe: World Explorer';
-  }, [profileUsername, activeTab, communityCountryId, selectedCountryId, communityLaunchOpts?.postId, navigateUrl]);
+  }, [
+    dashboardRequested,
+    authResolved,
+    isAdminDashboardOpen,
+    profileUsername,
+    activeTab,
+    communityCountryId,
+    selectedCountryId,
+    communityLaunchOpts?.postId,
+    navigateUrl,
+  ]);
 
   // Auto-sync progress to Postgres whenever badges, XP, or quiz stats change while logged in
   useEffect(() => {
@@ -555,6 +621,50 @@ export const App: React.FC = () => {
       refreshCommunityAndLeaderboard();
     }
   }, [activeTab, refreshCommunityAndLeaderboard]);
+
+  const dismissWelcomeHint = useCallback(() => {
+    setWelcomeHintVisible(false);
+    try {
+      localStorage.setItem(WELCOME_HINT_SEEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Auto-dismiss guest prompts when the user signs in or selects a country
+  useEffect(() => {
+    if (user) {
+      setGuestNudgeOpen(false);
+      dismissWelcomeHint();
+    }
+  }, [user, dismissWelcomeHint]);
+
+  useEffect(() => {
+    if (selectedCountryId && welcomeHintVisible) {
+      dismissWelcomeHint();
+    }
+  }, [selectedCountryId, welcomeHintVisible, dismissWelcomeHint]);
+
+  const userRef = useRef<ExplorerUser | null>(user);
+  userRef.current = user;
+
+  // Trigger a friendly non-intrusive signup nudge for guests on their 2nd or 4th badge collected
+  useEffect(() => {
+    if (!authResolved || user) return;
+    const count = unlockedIds.size;
+    if (count !== 2 && count !== 4) return;
+    try {
+      const lastNudged = Number(localStorage.getItem(SIGNUP_NUDGE_SEEN_KEY) ?? '0');
+      if (lastNudged >= count) return;
+      localStorage.setItem(SIGNUP_NUDGE_SEEN_KEY, String(count));
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!userRef.current) setGuestNudgeOpen(true);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [unlockedIds.size, authResolved, user]);
 
   // Persist unlocked badges
   useEffect(() => {
@@ -682,35 +792,60 @@ export const App: React.FC = () => {
     }, 3400);
   }, []);
 
-  // Mount Three.js VoxelGlobeEngine once
+  const handleModerationNotice = useCallback((message: string) => {
+    setModerationNotice(message);
+    window.setTimeout(() => {
+      setModerationNotice((curr) => (curr === message ? null : curr));
+    }, 4500);
+  }, []);
+
+  // Mount Three.js VoxelGlobeEngine once (with WebGL compatibility fallback)
   useEffect(() => {
     if (!globeHostRef.current) return;
-    const engine = new VoxelGlobeEngine(globeHostRef.current, {
-      onHoverCountry: (info) => setHoveredCountry(info),
-      onSelectCountry: (cId) => {
-        if (quizActiveRef.current) quizClickRef.current?.(cId);
-        else handleSelectCountry(cId);
-      },
-      onSelectMonument: (mId) => {
-        if (!quizActiveRef.current) handleSelectMonument(mId);
-      },
-      onPinsUpdate: (pins) => setProjectedPins(pins),
-      onISSUpdate: (telemetry) => setIssTelemetry(telemetry),
-      onSelectISS: () => {
-        if (!quizActiveRef.current) handleFocusISS();
-      },
-      onISSFollowChange: (following) => setIssFollowing(following),
-      onTelemetry: publishTelemetry,
-      onReady: () => setGlobeReady(true),
-    });
-    engineRef.current = engine;
-    engine.setGraphicsQuality(graphicsQualityRef.current);
+    const support = detectWebGLSupport();
+    if (!support.ok) {
+      setWebglError(support.reason ?? 'WebGL is unavailable in this browser.');
+      setGlobeReady(true);
+      return;
+    }
+    let engine: VoxelGlobeEngine | null = null;
+    try {
+      setWebglError(null);
+      engine = new VoxelGlobeEngine(globeHostRef.current, {
+        onHoverCountry: (info) => setHoveredCountry(info),
+        onSelectCountry: (cId) => {
+          if (quizActiveRef.current) quizClickRef.current?.(cId);
+          else handleSelectCountry(cId);
+        },
+        onSelectMonument: (mId) => {
+          if (!quizActiveRef.current) handleSelectMonument(mId);
+        },
+        onPinsUpdate: (pins) => setProjectedPins(pins),
+        onISSUpdate: (telemetry) => setIssTelemetry(telemetry),
+        onSelectISS: () => {
+          if (!quizActiveRef.current) handleFocusISS();
+        },
+        onISSFollowChange: (following) => setIssFollowing(following),
+        onTelemetry: publishTelemetry,
+        onReady: () => setGlobeReady(true),
+      });
+      engineRef.current = engine;
+      engine.setGraphicsQuality(graphicsQualityRef.current);
+    } catch (err) {
+      console.error('VoxelGlobeEngine init failed:', err);
+      setWebglError(
+        err instanceof Error
+          ? err.message
+          : 'Could not start the 3D WebGL globe on this device.'
+      );
+      setGlobeReady(true);
+    }
 
     return () => {
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
-  }, [handleSelectCountry, handleSelectMonument, handleFocusISS]);
+  }, [handleSelectCountry, handleSelectMonument, handleFocusISS, webglRetryKey]);
 
   // Safety fallback & clean unmount after boot splash fades out
   useEffect(() => {
@@ -733,18 +868,23 @@ export const App: React.FC = () => {
   // so they draw zero background GPU/CPU while resuming instantaneously on close
   useEffect(() => {
     const shouldPause =
+      isAdminDashboardOpen ||
       activeTab !== 'explore' ||
       Boolean(inspect3DMonument) ||
       Boolean(profileUsername) ||
       Boolean(user && user.onboardingCompleted === false);
     engineRef.current?.setPaused(shouldPause);
-  }, [activeTab, inspect3DMonument, profileUsername, user?.onboardingCompleted]);
+  }, [isAdminDashboardOpen, activeTab, inspect3DMonument, profileUsername, user?.onboardingCompleted]);
 
   // Escape key closes modals or zooms back cleanly
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (shareTarget) {
+      if (feedbackOpen) {
+        setFeedbackOpen(false);
+      } else if (reportTarget) {
+        setReportTarget(null);
+      } else if (shareTarget) {
         setShareTarget(null);
       } else if (profileUsername) {
         setProfileUsername(null);
@@ -768,7 +908,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [shareTarget, profileUsername, authModalOpen, quizGame, handleExitQuiz, inspect3DMonument, activeTab, selectedMonumentId, issPanelOpen, selectedCountryId, handleResetToWorld]);
+  }, [feedbackOpen, reportTarget, shareTarget, profileUsername, authModalOpen, quizGame, handleExitQuiz, inspect3DMonument, activeTab, selectedMonumentId, issPanelOpen, selectedCountryId, handleResetToWorld]);
 
   const handleToggleSetting = useCallback(
     (key: keyof GlobeSettings) => {
@@ -1101,7 +1241,94 @@ export const App: React.FC = () => {
       {activeTab === 'explore' && !inspect3DMonument && <TelemetryReadout />}
 
       {/* Subtle App Version Badge (bottom-right) */}
-      {activeTab === 'explore' && !inspect3DMonument && <VersionBadge />}
+      {activeTab === 'explore' && !inspect3DMonument && (
+        <VersionBadge onOpenFeedback={() => setFeedbackOpen(true)} />
+      )}
+
+      {/* WebGL Unavailable Fallback Card */}
+      {webglError && activeTab === 'explore' && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 25,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            className="glass-panel-strong"
+            style={{
+              pointerEvents: 'auto',
+              width: '100%',
+              maxWidth: '440px',
+              padding: '22px',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              borderColor: 'rgba(56, 189, 248, 0.35)',
+            }}
+          >
+            <div style={{ fontSize: '16px', fontWeight: 800, color: '#f8fafc' }}>
+              3D WebGL Globe Unavailable
+            </div>
+            <div style={{ fontSize: '12.5px', color: '#94a3b8', lineHeight: 1.5 }}>
+              {webglError} Enable hardware acceleration in your browser settings, or keep browsing our G/ communities and landmarks right now.
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setWebglRetryKey((k) => k + 1)}
+                style={{
+                  padding: '8px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#fff',
+                  background: 'linear-gradient(135deg, #0284c7, #4f46e5)',
+                  border: '1px solid rgba(125, 211, 252, 0.45)',
+                  cursor: 'pointer',
+                }}
+              >
+                Retry 3D Globe
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeTab('community')}
+                style={{
+                  padding: '8px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#7dd3fc',
+                  background: 'rgba(15, 23, 42, 0.85)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  cursor: 'pointer',
+                }}
+              >
+                Open G/ Community
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeTab('index')}
+                style={{
+                  padding: '8px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#e2e8f0',
+                  background: 'rgba(15, 23, 42, 0.85)',
+                  border: '1px solid rgba(148, 163, 184, 0.28)',
+                  cursor: 'pointer',
+                }}
+              >
+                Browse Landmarks
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Top Glass Navigation Bar */}
       <TopNavBar
@@ -1122,6 +1349,9 @@ export const App: React.FC = () => {
         onSelectSearchResult={handleSearchResult}
         user={user}
         onOpenAuth={() => (user ? setProfileUsername(user.username) : setAuthModalOpen(true))}
+        onOpenFeedback={() => setFeedbackOpen(true)}
+        onOpenNotificationPost={(countryId, postId) => handleOpenCountryCommunity(countryId, { postId })}
+        onOpenNotificationMonument={(monumentId) => handleSelectMonument(monumentId)}
       />
 
       {/* Global Controls: ALWAYS visible (World View + Country View), independent from Country Info */}
@@ -1294,6 +1524,8 @@ export const App: React.FC = () => {
           onOpenProfile={setProfileUsername}
           onXpEarned={handleXpEarned}
           onShareTarget={setShareTarget}
+          onReportTarget={setReportTarget}
+          onModerationNotice={handleModerationNotice}
           onOpenAuth={() => setAuthModalOpen(true)}
           onRefreshGlobal={refreshCommunityAndLeaderboard}
           onDismiss={() => setRightCommunityDismissed(true)}
@@ -1334,15 +1566,22 @@ export const App: React.FC = () => {
           </button>
         )}
 
-      {/* Right Sidebar (Monument Rotating 3D Preview, History, 3D Mode, Badge, Audio Guide) */}
+      {/* Right Sidebar (Monument Rotating 3D Preview, History, 3D Mode, Badge, Audio Guide, Reviews) */}
       <RightMonumentSidebar
         monument={selectedMonument}
         isUnlocked={selectedMonument ? unlockedIds.has(selectedMonument.id) : false}
+        user={user}
         dailyBadgesRemaining={dailyBadgesRemaining}
         dailyBadgeLimit={DAILY_BADGE_LIMIT}
         onCollectBadge={handleCollectBadge}
         onUndoBadge={handleUndoBadge}
         onOpen3DMode={(m) => setInspect3DMonument(m)}
+        onSyncBeforeReview={pushProgressToServer}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenProfile={setProfileUsername}
+        onXpEarned={handleXpEarned}
+        onReportTarget={setReportTarget}
+        onModerationNotice={handleModerationNotice}
         onClose={() => {
           setSelectedMonumentId(null);
           if (selectedCountryId) engineRef.current?.selectCountry(selectedCountryId);
@@ -1500,6 +1739,8 @@ export const App: React.FC = () => {
           onOpenProfile={setProfileUsername}
           onXpEarned={handleXpEarned}
           onShareTarget={setShareTarget}
+          onReportTarget={setReportTarget}
+          onModerationNotice={handleModerationNotice}
           onRouteChange={handleCommunityRouteChange}
           onFlyToCountry={(countryId) => {
             setCommunityCountryId(null);
@@ -1527,6 +1768,116 @@ export const App: React.FC = () => {
         <SharePostModal target={shareTarget} onClose={() => setShareTarget(null)} />
       )}
 
+      {/* Verified Admin Command Dashboard (code-split, stealth route /dashboard & /dashaboard) */}
+      {isAdminDashboardOpen && user && (
+        <React.Suspense
+          fallback={
+            <div
+              style={{
+                position: 'fixed',
+                inset: 0,
+                zIndex: 95,
+                background: '#050912',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#7dd3fc',
+                fontSize: '13px',
+                fontWeight: 700,
+              }}
+            >
+              Loading Admin Command Center...
+            </div>
+          }
+        >
+          <LazyAdminDashboard
+            currentUser={user}
+            onExit={() => {
+              setDashboardRequested(false);
+              navigateUrl('/');
+            }}
+            onUnauthorized={() => {
+              setDashboardRequested(false);
+              navigateUrl('/', 'replace');
+            }}
+            onOpenProfile={(uname) => {
+              setDashboardRequested(false);
+              setProfileUsername(uname);
+            }}
+            onOpenCommunity={(cId) => {
+              setDashboardRequested(false);
+              handleOpenCountryCommunity(cId);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Community Report Modal */}
+      {reportTarget && (
+        <ReportModal target={reportTarget} onClose={() => setReportTarget(null)} />
+      )}
+
+      {/* In-App User Feedback & Bug Report Modal */}
+      {feedbackOpen && (
+        <FeedbackModal currentUser={user} onClose={() => setFeedbackOpen(false)} />
+      )}
+
+      {/* First-Visit Mini Welcome Hint (shown once for new guests on the world globe) */}
+      {authResolved &&
+        !user &&
+        globeReady &&
+        welcomeHintVisible &&
+        !guestNudgeOpen &&
+        activeTab === 'explore' &&
+        !selectedCountryId &&
+        !quizGame &&
+        !inspect3DMonument &&
+        !authModalOpen &&
+        !webglError && (
+          <FirstVisitWelcomeHint
+            isMobile={isMobile}
+            onDismiss={dismissWelcomeHint}
+            onSignIn={() => setAuthModalOpen(true)}
+          />
+        )}
+
+      {/* Guest Save-Progress Signup Nudge (after unlocking 2nd or 4th badge) */}
+      {authResolved &&
+        !user &&
+        guestNudgeOpen &&
+        !authModalOpen &&
+        activeTab === 'explore' &&
+        !inspect3DMonument && (
+          <GuestSaveProgressNudge
+            badgeCount={unlockedIds.size}
+            totalXp={totalXp}
+            isMobile={isMobile}
+            onSignIn={() => setAuthModalOpen(true)}
+            onDismiss={() => setGuestNudgeOpen(false)}
+          />
+        )}
+
+      {/* Community Moderation Removal Notice Toast */}
+      {moderationNotice && (
+        <div
+          className="badge-toast glass-panel-strong"
+          style={{
+            zIndex: 115,
+            top: isMobile ? '68px' : '88px',
+            borderColor: 'rgba(251, 113, 133, 0.55)',
+            background: 'linear-gradient(180deg, rgba(136, 19, 55, 0.92) 0%, rgba(15, 23, 42, 0.96) 100%)',
+          }}
+        >
+          <ShieldAlert size={18} color="#fb7185" style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#fecdd3' }}>
+              Community Moderation
+            </div>
+            <div style={{ fontSize: '11px', color: '#e2e8f0' }}>{moderationNotice}</div>
+          </div>
+        </div>
+      )}
+
       {/* Clickable Explorer Profile / Main Personal Passport Modal */}
       {profileUsername && (
         <ExplorerProfileModal
@@ -1552,6 +1903,18 @@ export const App: React.FC = () => {
           onLogout={async () => {
             await handleLogout();
             setProfileUsername(null);
+          }}
+          onPasswordUpdated={() => {
+            setUser((prev) => (prev ? { ...prev, hasPassword: true } : prev));
+          }}
+          onAccountDeleted={async () => {
+            hydratedServerRef.current = false;
+            setUser(null);
+            setCurrentUserRank(null);
+            setDashboardRequested(false);
+            setProfileUsername(null);
+            handleModerationNotice('Your Explorer Passport has been permanently deleted.');
+            await refreshCommunityAndLeaderboard();
           }}
         />
       )}

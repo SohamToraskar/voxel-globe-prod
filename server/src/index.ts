@@ -17,11 +17,21 @@ import {
   clearSessionCookie,
   createSession,
   hashPassword,
+  isVerifiedAdminIdentity,
   makeInitials,
   requireAuth,
   setSessionCookie,
   verifyPassword,
 } from './auth.js';
+import { createAdminRouter } from './adminRoutes.js';
+import {
+  ALLOWED_REPORT_REASONS,
+  AUTO_REMOVE_DOWNVOTE_THRESHOLD,
+  AUTO_REMOVE_REPORT_THRESHOLD,
+  checkContentModeration,
+  MAX_STRIKES_PER_DAY,
+  STRIKE_WINDOW_MS,
+} from './moderation.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const XP_PER_BADGE = 150;
@@ -96,6 +106,7 @@ const ALLOWED_XP_SOURCES: Record<string, { maxXp: number; dailyCap?: number }> =
   upvote_received: { maxXp: 5, dailyCap: 150 },
   forum_helpful_voter: { maxXp: 2, dailyCap: 20 },
   forum_join_community: { maxXp: 10, dailyCap: 50 },
+  landmark_review: { maxXp: 20, dailyCap: 100 },
   accepted_answer: { maxXp: 60, dailyCap: 240 },
   daily_visit: { maxXp: 10, dailyCap: 10 },
   quiz_where: { maxXp: 150, dailyCap: 450 },
@@ -432,6 +443,7 @@ async function loadUserProgressPayload(userId: string) {
     avatar_url: string | null;
     avatar_config: ServerAvatarConfig | null;
     google_id: string | null;
+    has_password: boolean;
     home_flag: string;
     bio: string;
     onboarding_completed: boolean;
@@ -449,6 +461,7 @@ async function loadUserProgressPayload(userId: string) {
     created_at: Date;
   }>(
     `SELECT id, username, display_name, email, avatar_color, avatar_url, avatar_config, google_id,
+            (password_hash IS NOT NULL) AS has_password,
             home_flag, bio, onboarding_completed, daily_badge_day, daily_badge_count, daily_badge_ids,
             daily_post_day, daily_post_count,
             unlocked_monuments, quiz_state, quest_xp, extra_xp,
@@ -500,6 +513,8 @@ async function loadUserProgressPayload(userId: string) {
       avatarUrl: user.avatar_url,
       avatarConfig,
       hasGoogle: Boolean(user.google_id),
+      hasPassword: Boolean(user.has_password),
+      ...(isVerifiedAdminIdentity(user.email, Boolean(user.google_id), false) ? { isAdmin: true } : {}),
       homeFlag: user.home_flag,
       bio: user.bio ?? '',
       onboardingCompleted: Boolean(user.onboarding_completed),
@@ -531,6 +546,7 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '512kb' }));
 app.use(cookieParser());
 app.use(attachUser);
+app.use('/api/admin', createAdminRouter({ apiVersion: API_VERSION }));
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -800,6 +816,16 @@ app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Resp
       }
     }
 
+    // Block banned accounts from signing in via Google OAuth
+    const banCheck = await pool.query<{ is_banned: boolean }>(
+      `SELECT is_banned FROM users WHERE id = $1`,
+      [userId]
+    );
+    if (banCheck.rows[0]?.is_banned) {
+      res.redirect('/?auth_error=account_suspended');
+      return;
+    }
+
     const todayKey = new Date().toISOString().slice(0, 10);
     await awardServerXp(userId, 'daily_visit', `daily_visit:${todayKey}`, 10);
 
@@ -887,8 +913,14 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     }
 
     const cleanedHandle = rawId.replace(/^@+/, '');
-    const userRes = await pool.query<{ id: string; password_hash: string | null; google_id: string | null }>(
-      `SELECT id, password_hash, google_id FROM users WHERE email = $1 OR username = $2 LIMIT 1`,
+    const userRes = await pool.query<{
+      id: string;
+      password_hash: string | null;
+      google_id: string | null;
+      is_banned: boolean;
+      banned_reason: string;
+    }>(
+      `SELECT id, password_hash, google_id, is_banned, banned_reason FROM users WHERE email = $1 OR username = $2 LIMIT 1`,
       [rawId, cleanedHandle]
     );
     const row = userRes.rows[0];
@@ -898,6 +930,14 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     }
     if (!row || !row.password_hash || !(await verifyPassword(password, row.password_hash))) {
       res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    if (row.is_banned) {
+      res.status(403).json({
+        error: row.banned_reason
+          ? `This account has been suspended: ${row.banned_reason}`
+          : 'This account has been suspended for violating community guidelines.',
+      });
       return;
     }
 
@@ -925,6 +965,143 @@ app.post('/api/auth/logout', async (req: Request, res: Response) => {
   } catch (err) {
     console.error('logout error:', err);
     res.status(500).json({ error: 'Could not sign out.' });
+  }
+});
+
+app.post('/api/auth/logout-all', requireAuth, authLimiter, async (req: Request, res: Response) => {
+  try {
+    await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [req.user!.id]);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('logout-all error:', err);
+    res.status(500).json({ error: 'Could not sign out of all devices.' });
+  }
+});
+
+app.post('/api/auth/password', requireAuth, authLimiter, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const userRes = await pool.query<{ password_hash: string | null }>(
+      `SELECT password_hash FROM users WHERE id = $1`,
+      [userId]
+    );
+    const existingHash = userRes.rows[0]?.password_hash ?? null;
+
+    if (existingHash) {
+      if (!currentPassword) {
+        res.status(400).json({ error: 'Please enter your current password.' });
+        return;
+      }
+      const valid = await verifyPassword(currentPassword, existingHash);
+      if (!valid) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      if (currentPassword === newPassword) {
+        res.status(400).json({ error: 'New password must be different from your current password.' });
+        return;
+      }
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    await pool.query(
+      `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
+      [userId, nextHash]
+    );
+
+    // Revoke other active sessions for security while keeping current session signed in
+    if (req.sessionTokenHash) {
+      await pool.query(
+        `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`,
+        [userId, req.sessionTokenHash]
+      );
+    }
+
+    res.json({
+      ok: true,
+      hasPassword: true,
+      message: existingHash
+        ? 'Password updated successfully. Other signed-in devices have been logged out.'
+        : 'Backup password set! You can now sign in with Google or your email & password.',
+    });
+  } catch (err) {
+    console.error('password update error:', err);
+    res.status(500).json({ error: 'Could not update password right now.' });
+  }
+});
+
+app.delete('/api/auth/account', requireAuth, authLimiter, async (req: Request, res: Response) => {
+  const client = await pool.connect();
+  try {
+    const userId = req.user!.id;
+    const confirmUsername =
+      typeof req.body?.confirmUsername === 'string'
+        ? req.body.confirmUsername.trim().toLowerCase().replace(/^@+/, '')
+        : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    const userRes = await client.query<{ username: string; password_hash: string | null }>(
+      `SELECT username, password_hash FROM users WHERE id = $1`,
+      [userId]
+    );
+    const row = userRes.rows[0];
+    if (!row) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (!confirmUsername || confirmUsername !== row.username.toLowerCase()) {
+      res.status(400).json({ error: `Please type your exact username (${row.username}) to confirm deletion.` });
+      return;
+    }
+
+    if (row.password_hash) {
+      if (!password || !(await verifyPassword(password, row.password_hash))) {
+        res.status(401).json({ error: 'Incorrect password. Account was not deleted.' });
+        return;
+      }
+    }
+
+    await client.query('BEGIN');
+    // Preserve nested thread integrity for replies that have child comments
+    await client.query(
+      `UPDATE community_comments c
+       SET is_deleted = TRUE,
+           body = '[deleted account]',
+           user_id = NULL,
+           author_name = 'Deleted Explorer',
+           author_handle = '@deleted'
+       WHERE c.user_id = $1
+         AND EXISTS (SELECT 1 FROM community_comments ch WHERE ch.parent_id = c.id)`,
+      [userId]
+    );
+    // Remove leaf comments and authored posts
+    await client.query(`DELETE FROM community_comments WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM community_posts WHERE user_id = $1`, [userId]);
+    // Cascade deletes sessions, xp_events, votes, memberships, landmark_reviews, and reports
+    await client.query(`DELETE FROM users WHERE id = $1`, [userId]);
+    await client.query('COMMIT');
+
+    clearSessionCookie(req, res);
+    res.json({
+      ok: true,
+      message: 'Your Explorer Passport and associated data have been permanently deleted.',
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('delete account error:', err);
+    res.status(500).json({ error: 'Could not delete account right now.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -977,6 +1154,17 @@ app.patch('/api/auth/profile', requireAuth, async (req: Request, res: Response) 
     const avatarColor = req.body?.avatarColor !== undefined ? sanitizeColor(req.body.avatarColor) : req.user!.avatarColor;
     const homeFlag = req.body?.homeFlag !== undefined ? sanitizeFlag(req.body.homeFlag) : req.user!.homeFlag;
     const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 240) : null;
+    const profileMod = checkContentModeration(
+      [
+        { label: 'display name', text: displayName },
+        ...(bio ? [{ label: 'bio', text: bio }] : []),
+      ],
+      { allowLinks: false, skipCapsCheck: true }
+    );
+    if (!profileMod.allowed) {
+      res.status(400).json({ error: profileMod.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
     const avatarConfig = req.body?.avatarConfig !== undefined ? sanitizeAvatarConfig(req.body.avatarConfig) : null;
     const completeOnboarding = req.body?.completeOnboarding === true;
 
@@ -1213,6 +1401,134 @@ const ALLOWED_FLAIRS = new Set([
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes to edit own posts & replies
 
+async function logModerationAction(
+  targetType: 'post' | 'comment' | 'review' | 'profile',
+  targetId: string,
+  authorUserId: string | null,
+  action: string,
+  reason: string,
+  scoreAtAction: number | null = null
+): Promise<void> {
+  await pool
+    .query(
+      `INSERT INTO moderation_logs (target_type, target_id, author_user_id, action, reason, score_at_action)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [targetType, targetId, authorUserId, action, reason, scoreAtAction]
+    )
+    .catch((err) => console.error('moderation log error:', err));
+}
+
+async function createNotification(input: {
+  recipientUserId: string | null | undefined;
+  actorUserId: string;
+  actorName: string;
+  actorHandle: string;
+  type: 'reply_post' | 'reply_comment' | 'best_answer' | 'post_upvote' | 'comment_upvote' | 'review_upvote';
+  title: string;
+  body?: string;
+  countryId?: string;
+  postId?: string | null;
+  monumentId?: string;
+  dedupeKey?: string;
+}): Promise<void> {
+  if (!input.recipientUserId || input.recipientUserId === input.actorUserId) return;
+  await pool
+    .query(
+      `INSERT INTO user_notifications (
+         user_id, type, actor_name, actor_handle, title, body,
+         country_id, post_id, monument_id, dedupe_key
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+      [
+        input.recipientUserId,
+        input.type,
+        input.actorName.slice(0, 60),
+        input.actorHandle.slice(0, 40),
+        input.title.slice(0, 160),
+        (input.body ?? '').slice(0, 220),
+        input.countryId ?? 'world',
+        input.postId ?? null,
+        input.monumentId ?? '',
+        input.dedupeKey ?? null,
+      ]
+    )
+    .catch((err) => console.error('createNotification error:', err));
+}
+
+async function checkUserModerationCooldown(userId: string): Promise<string | null> {
+  // Check explicit admin mute first
+  const muteRes = await pool.query<{ muted_until: Date | null }>(
+    `SELECT muted_until FROM users WHERE id = $1`,
+    [userId]
+  );
+  const mutedUntil = muteRes.rows[0]?.muted_until;
+  if (mutedUntil && mutedUntil.getTime() > Date.now()) {
+    const minsLeft = Math.max(1, Math.ceil((mutedUntil.getTime() - Date.now()) / 60_000));
+    const timeText = minsLeft >= 60 ? `${Math.ceil(minsLeft / 60)} hour(s)` : `${minsLeft} minute(s)`;
+    return `Your account is temporarily muted from posting for ${timeText}.`;
+  }
+
+  const since = new Date(Date.now() - STRIKE_WINDOW_MS);
+  const res = await pool.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt
+     FROM moderation_logs
+     WHERE author_user_id = $1
+       AND action = 'auto_removed'
+       AND created_at >= $2`,
+    [userId, since]
+  );
+  const strikes = Number(res.rows[0]?.cnt ?? 0);
+  if (strikes >= MAX_STRIKES_PER_DAY) {
+    return 'Your account is on a temporary 24-hour posting cooldown due to multiple community-moderated removals.';
+  }
+  return null;
+}
+
+async function autoRemovePost(
+  postId: string,
+  authorUserId: string | null,
+  reason: string,
+  score: number | null
+): Promise<void> {
+  await pool.query(`DELETE FROM community_posts WHERE id = $1`, [postId]);
+  await logModerationAction('post', postId, authorUserId, 'auto_removed', reason, score);
+}
+
+async function autoRemoveComment(
+  commentId: string,
+  authorUserId: string | null,
+  reason: string,
+  score: number | null
+): Promise<{ softDeleted: boolean }> {
+  const childrenRes = await pool.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt FROM community_comments WHERE parent_id = $1`,
+    [commentId]
+  );
+  const hasChildren = Number(childrenRes.rows[0]?.cnt ?? 0) > 0;
+  if (hasChildren) {
+    await pool.query(
+      `UPDATE community_comments
+       SET is_deleted = TRUE, body = '[removed by community moderation]'
+       WHERE id = $1`,
+      [commentId]
+    );
+  } else {
+    await pool.query(`DELETE FROM community_comments WHERE id = $1`, [commentId]);
+  }
+  await logModerationAction('comment', commentId, authorUserId, 'auto_removed', reason, score);
+  return { softDeleted: hasChildren };
+}
+
+async function autoRemoveReview(
+  reviewId: string,
+  authorUserId: string | null,
+  reason: string,
+  score: number | null
+): Promise<void> {
+  await pool.query(`DELETE FROM landmark_reviews WHERE id = $1`, [reviewId]);
+  await logModerationAction('review', reviewId, authorUserId, 'auto_removed', reason, score);
+}
+
 const commentLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 45,
@@ -1445,6 +1761,39 @@ app.post('/api/community/posts', requireAuth, postLimiter, async (req: Request, 
       return;
     }
 
+    const cooldownMsg = await checkUserModerationCooldown(user.id);
+    if (cooldownMsg) {
+      res.status(429).json({ error: cooldownMsg, code: 'MODERATION_COOLDOWN' });
+      return;
+    }
+
+    const modCheck = checkContentModeration([
+      { label: 'post title', text: title },
+      { label: 'post body', text: note },
+    ]);
+    if (!modCheck.allowed) {
+      await logModerationAction('post', 'blocked', user.id, 'blocked_submit', modCheck.category ?? 'policy');
+      res.status(400).json({ error: modCheck.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
+
+    // Duplicate post protection (10-minute window)
+    const dupRes = await pool.query<{ id: string }>(
+      `SELECT id FROM community_posts
+       WHERE user_id = $1
+         AND LOWER(title) = LOWER($2)
+         AND created_at >= NOW() - INTERVAL '10 minutes'
+       LIMIT 1`,
+      [user.id, title]
+    );
+    if (dupRes.rows[0]) {
+      res.status(409).json({
+        error: 'You already posted that title recently. Please wait a bit or share something new.',
+        code: 'DUPLICATE_POST',
+      });
+      return;
+    }
+
     // Strictly enforce MAX_POSTS_PER_DAY (3/day UTC, immune to deleting & reposting)
     const todayDay = getTodayUtcDay();
     const postQuotaRes = await pool.query<{ daily_post_day: string; daily_post_count: number }>(
@@ -1573,8 +1922,15 @@ async function handlePostVote(req: Request, res: Response, forcedValue?: -1 | 0 
       return;
     }
 
-    const postRes = await pool.query<{ id: string; user_id: string | null; seed_likes: number }>(
-      `SELECT id, user_id, seed_likes FROM community_posts WHERE id = $1`,
+    const postRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      seed_likes: number;
+      country_id: string;
+      title: string;
+      note: string;
+    }>(
+      `SELECT id, user_id, seed_likes, country_id, title, note FROM community_posts WHERE id = $1`,
       [postId]
     );
     const post = postRes.rows[0];
@@ -1614,6 +1970,18 @@ async function handlePostVote(req: Request, res: Response, forcedValue?: -1 | 0 
       if (nextVote === 1 && post.user_id !== userId) {
         if (post.user_id) {
           await awardServerXp(post.user_id, 'upvote_received', `upvote:${postId}:${userId}`, 5);
+          void createNotification({
+            recipientUserId: post.user_id,
+            actorUserId: userId,
+            actorName: req.user!.displayName,
+            actorHandle: `@${req.user!.username}`,
+            type: 'post_upvote',
+            title: `${req.user!.displayName} upvoted your post`,
+            body: (post.title || post.note || '').slice(0, 140),
+            countryId: post.country_id || 'world',
+            postId,
+            dedupeKey: `post_upvote:${postId}:${userId}`,
+          });
         }
         voterXpGranted = await awardServerXp(
           userId,
@@ -1630,6 +1998,26 @@ async function handlePostVote(req: Request, res: Response, forcedValue?: -1 | 0 
     );
     const score = post.seed_likes + Number(sumRes.rows[0]?.sum ?? 0);
 
+    if (score <= AUTO_REMOVE_DOWNVOTE_THRESHOLD) {
+      await autoRemovePost(
+        postId,
+        post.user_id,
+        `Auto-removed at ${score} score (<= ${AUTO_REMOVE_DOWNVOTE_THRESHOLD} downvote threshold)`,
+        score
+      );
+      res.json({
+        postId,
+        score,
+        userVote: nextVote,
+        likes: score,
+        liked: false,
+        voterXpGranted,
+        autoRemoved: true,
+        removedReason: 'Post removed by community moderation.',
+      });
+      return;
+    }
+
     res.json({
       postId,
       score,
@@ -1637,6 +2025,7 @@ async function handlePostVote(req: Request, res: Response, forcedValue?: -1 | 0 
       likes: score,
       liked: nextVote === 1,
       voterXpGranted,
+      autoRemoved: false,
     });
   } catch (err) {
     console.error('vote post error:', err);
@@ -1804,6 +2193,15 @@ app.patch('/api/community/posts/:id', requireAuth, async (req: Request, res: Res
       return;
     }
 
+    const editMod = checkContentModeration([
+      { label: 'post title', text: title },
+      { label: 'post body', text: note },
+    ]);
+    if (!editMod.allowed) {
+      res.status(400).json({ error: editMod.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
+
     const updated = await pool.query<{ edited_at: Date }>(
       `UPDATE community_posts
        SET title = $2, flair = $3, note = $4, edited_at = NOW()
@@ -1964,8 +2362,41 @@ app.post('/api/community/posts/:id/comments', requireAuth, commentLimiter, async
       return;
     }
 
-    const postRes = await pool.query<{ id: string; user_id: string | null }>(
-      `SELECT id, user_id FROM community_posts WHERE id = $1`,
+    const cooldownMsg = await checkUserModerationCooldown(user.id);
+    if (cooldownMsg) {
+      res.status(429).json({ error: cooldownMsg, code: 'MODERATION_COOLDOWN' });
+      return;
+    }
+
+    const commentMod = checkContentModeration([{ label: 'reply', text: body }]);
+    if (!commentMod.allowed) {
+      await logModerationAction('comment', 'blocked', user.id, 'blocked_submit', commentMod.category ?? 'policy');
+      res.status(400).json({ error: commentMod.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
+
+    const dupComment = await pool.query<{ id: string }>(
+      `SELECT id FROM community_comments
+       WHERE user_id = $1
+         AND post_id = $2
+         AND LOWER(body) = LOWER($3)
+         AND created_at >= NOW() - INTERVAL '5 minutes'
+       LIMIT 1`,
+      [user.id, postId, body]
+    );
+    if (dupComment.rows[0]) {
+      res.status(409).json({ error: 'Duplicate reply detected. Please avoid posting the same reply twice.' });
+      return;
+    }
+
+    const postRes = await pool.query<{
+      id: string;
+      user_id: string | null;
+      country_id: string;
+      title: string;
+      note: string;
+    }>(
+      `SELECT id, user_id, country_id, title, note FROM community_posts WHERE id = $1`,
       [postId]
     );
     const post = postRes.rows[0];
@@ -1975,13 +2406,14 @@ app.post('/api/community/posts/:id/comments', requireAuth, commentLimiter, async
     }
 
     let parentId: string | null = null;
+    let parentAuthorId: string | null = null;
     if (rawParentId) {
       if (!/^[0-9a-f-]{36}$/i.test(rawParentId)) {
         res.status(400).json({ error: 'Invalid parent comment ID.' });
         return;
       }
-      const parentCheck = await pool.query<{ id: string }>(
-        `SELECT id FROM community_comments WHERE id = $1 AND post_id = $2`,
+      const parentCheck = await pool.query<{ id: string; user_id: string | null }>(
+        `SELECT id, user_id FROM community_comments WHERE id = $1 AND post_id = $2`,
         [rawParentId, postId]
       );
       if (!parentCheck.rows[0]) {
@@ -1989,6 +2421,7 @@ app.post('/api/community/posts/:id/comments', requireAuth, commentLimiter, async
         return;
       }
       parentId = rawParentId;
+      parentAuthorId = parentCheck.rows[0].user_id;
     }
 
     const initials = makeInitials(user.displayName, user.username);
@@ -2008,6 +2441,34 @@ app.post('/api/community/posts/:id/comments', requireAuth, commentLimiter, async
     );
 
     const xpGranted = await awardServerXp(user.id, 'forum_comment', `forum_comment:${commentId}`, 8);
+
+    // Notify parent comment author (and/or post author) without duplicating if they are the same person
+    if (parentAuthorId && parentAuthorId !== user.id) {
+      void createNotification({
+        recipientUserId: parentAuthorId,
+        actorUserId: user.id,
+        actorName: user.displayName,
+        actorHandle: `@${user.username}`,
+        type: 'reply_comment',
+        title: `${user.displayName} replied to your comment`,
+        body: body.slice(0, 140),
+        countryId: post.country_id || 'world',
+        postId,
+      });
+    }
+    if (post.user_id && post.user_id !== user.id && post.user_id !== parentAuthorId) {
+      void createNotification({
+        recipientUserId: post.user_id,
+        actorUserId: user.id,
+        actorName: user.displayName,
+        actorHandle: `@${user.username}`,
+        type: 'reply_post',
+        title: `${user.displayName} commented on "${(post.title || post.note || 'your post').slice(0, 60)}"`,
+        body: body.slice(0, 140),
+        countryId: post.country_id || 'world',
+        postId,
+      });
+    }
 
     const commentAuthorCfgRes = await pool.query<{ avatar_config: ServerAvatarConfig | null }>(
       `SELECT avatar_config FROM users WHERE id = $1`,
@@ -2060,8 +2521,19 @@ app.post('/api/community/comments/:id/vote', requireAuth, async (req: Request, r
       return;
     }
 
-    const commentRes = await pool.query<{ id: string; user_id: string | null; seed_score: number; is_deleted: boolean }>(
-      `SELECT id, user_id, seed_score, is_deleted FROM community_comments WHERE id = $1`,
+    const commentRes = await pool.query<{
+      id: string;
+      post_id: string;
+      country_id: string;
+      user_id: string | null;
+      body: string;
+      seed_score: number;
+      is_deleted: boolean;
+    }>(
+      `SELECT c.id, c.post_id, COALESCE(p.country_id, 'world') AS country_id, c.user_id, c.body, c.seed_score, c.is_deleted
+       FROM community_comments c
+       LEFT JOIN community_posts p ON p.id = c.post_id
+       WHERE c.id = $1`,
       [commentId]
     );
     const comment = commentRes.rows[0];
@@ -2090,6 +2562,18 @@ app.post('/api/community/comments/:id/vote', requireAuth, async (req: Request, r
       if (nextVote === 1 && comment.user_id !== userId) {
         if (comment.user_id) {
           await awardServerXp(comment.user_id, 'upvote_received', `comment_upvote:${commentId}:${userId}`, 5);
+          void createNotification({
+            recipientUserId: comment.user_id,
+            actorUserId: userId,
+            actorName: req.user!.displayName,
+            actorHandle: `@${req.user!.username}`,
+            type: 'comment_upvote',
+            title: `${req.user!.displayName} upvoted your reply`,
+            body: comment.body.slice(0, 140),
+            countryId: comment.country_id || 'world',
+            postId: comment.post_id,
+            dedupeKey: `comment_upvote:${commentId}:${userId}`,
+          });
         }
         voterXpGranted = await awardServerXp(
           userId,
@@ -2106,7 +2590,26 @@ app.post('/api/community/comments/:id/vote', requireAuth, async (req: Request, r
     );
     const score = comment.seed_score + Number(sumRes.rows[0]?.sum ?? 0);
 
-    res.json({ commentId, score, userVote: nextVote, voterXpGranted });
+    if (score <= AUTO_REMOVE_DOWNVOTE_THRESHOLD) {
+      const { softDeleted } = await autoRemoveComment(
+        commentId,
+        comment.user_id,
+        `Auto-removed at ${score} score (<= ${AUTO_REMOVE_DOWNVOTE_THRESHOLD} downvote threshold)`,
+        score
+      );
+      res.json({
+        commentId,
+        score,
+        userVote: nextVote,
+        voterXpGranted,
+        autoRemoved: true,
+        softDeleted,
+        removedReason: 'Reply removed by community moderation.',
+      });
+      return;
+    }
+
+    res.json({ commentId, score, userVote: nextVote, voterXpGranted, autoRemoved: false });
   } catch (err) {
     console.error('vote comment error:', err);
     res.status(500).json({ error: 'Could not update vote.' });
@@ -2125,6 +2628,12 @@ app.patch('/api/community/comments/:id', requireAuth, async (req: Request, res: 
     const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
     if (body.length < 1 || body.length > 1500) {
       res.status(400).json({ error: 'Reply must be 1–1,500 characters.' });
+      return;
+    }
+
+    const editCommentMod = checkContentModeration([{ label: 'reply', text: body }]);
+    if (!editCommentMod.allowed) {
+      res.status(400).json({ error: editCommentMod.reason, code: 'MODERATION_BLOCKED' });
       return;
     }
 
@@ -2264,8 +2773,10 @@ app.post('/api/community/posts/:id/accept/:commentId', requireAuth, async (req: 
     const postRes = await pool.query<{
       id: string;
       user_id: string | null;
+      country_id: string;
+      title: string;
       accepted_comment_id: string | null;
-    }>(`SELECT id, user_id, accepted_comment_id FROM community_posts WHERE id = $1`, [postId]);
+    }>(`SELECT id, user_id, country_id, title, accepted_comment_id FROM community_posts WHERE id = $1`, [postId]);
     const post = postRes.rows[0];
     if (!post) {
       res.status(404).json({ error: 'Post not found.' });
@@ -2308,6 +2819,18 @@ app.post('/api/community/posts/:id/accept/:commentId', requireAuth, async (req: 
         `accepted_answer:${postId}:${comment.user_id}`,
         60
       );
+      void createNotification({
+        recipientUserId: comment.user_id,
+        actorUserId: userId,
+        actorName: req.user!.displayName,
+        actorHandle: `@${req.user!.username}`,
+        type: 'best_answer',
+        title: `Your reply was marked Best Answer (+60 XP)!`,
+        body: post.title ? `On "${post.title.slice(0, 90)}"` : 'Marked as Best Answer by the post author.',
+        countryId: post.country_id || 'world',
+        postId,
+        dedupeKey: `best_answer:${postId}:${commentId}`,
+      });
     }
 
     res.json({ postId, acceptedCommentId: nextAccepted, xpGrantedToAuthor });
@@ -2728,6 +3251,585 @@ app.get('/api/users/:username', async (req: Request, res: Response) => {
   } catch (err) {
     console.error('get user profile error:', err);
     res.status(500).json({ error: 'Could not load explorer profile.' });
+  }
+});
+
+/* ---------------- Landmark Reviews & Voxel Cube Ratings ---------------- */
+app.get('/api/landmarks/:monumentId/reviews', async (req: Request, res: Response) => {
+  try {
+    const viewerId = req.user?.id ?? null;
+    const monumentId = typeof req.params.monumentId === 'string' ? req.params.monumentId.trim() : '';
+    if (!monumentId || monumentId.length > 100 || !/^[a-z0-9_-]+$/i.test(monumentId)) {
+      res.status(400).json({ error: 'Invalid landmark ID.' });
+      return;
+    }
+
+    const rawSort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'top';
+    const sort = rawSort === 'new' ? 'new' : 'top';
+
+    const rows = await pool.query<{
+      id: string;
+      monument_id: string;
+      user_id: string;
+      rating: number;
+      body: string;
+      created_at: Date;
+      updated_at: Date;
+      username: string;
+      display_name: string;
+      home_flag: string;
+      avatar_color: string;
+      avatar_url: string | null;
+      avatar_config: ServerAvatarConfig | null;
+      total_xp: number;
+      vote_sum: string;
+      user_vote: number;
+    }>(
+      `SELECT r.id, r.monument_id, r.user_id, r.rating, r.body, r.created_at, r.updated_at,
+              u.username, u.display_name, u.home_flag, u.avatar_color, u.avatar_url, u.avatar_config, u.total_xp,
+              COALESCE((SELECT SUM(v.value) FROM landmark_review_votes v WHERE v.review_id = r.id), 0)::text AS vote_sum,
+              COALESCE((SELECT v.value FROM landmark_review_votes v WHERE v.review_id = r.id AND v.user_id = $2::uuid), 0) AS user_vote
+       FROM landmark_reviews r
+       JOIN users u ON u.id = r.user_id
+       WHERE r.monument_id = $1
+       ORDER BY r.created_at DESC
+       LIMIT 100`,
+      [monumentId, viewerId]
+    );
+
+    const distribution: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let ratingSum = 0;
+    let userReviewId: string | null = null;
+
+    const mapped = rows.rows.map((r) => {
+      const clampedRating = Math.max(1, Math.min(5, Math.round(r.rating))) as 1 | 2 | 3 | 4 | 5;
+      distribution[clampedRating] += 1;
+      ratingSum += clampedRating;
+      const isOwner = Boolean(viewerId && r.user_id === viewerId);
+      if (isOwner) userReviewId = r.id;
+      const score = Number(r.vote_sum ?? 0);
+      const wasEdited = r.updated_at.getTime() - r.created_at.getTime() > 2000;
+      return {
+        id: r.id,
+        monumentId: r.monument_id,
+        author: r.display_name,
+        handle: `@${r.username}`,
+        homeFlag: r.home_flag,
+        avatarColor: r.avatar_color,
+        avatarUrl: r.avatar_url,
+        avatarConfig: r.avatar_config ?? null,
+        initials: makeInitials(r.display_name, r.username),
+        authorXp: r.total_xp,
+        rating: clampedRating,
+        body: r.body,
+        score,
+        userVote: (r.user_vote === 1 ? 1 : r.user_vote === -1 ? -1 : 0) as -1 | 0 | 1,
+        isOwner,
+        timestamp: formatRelativeTime(r.created_at),
+        createdAt: r.created_at.toISOString(),
+        editedAt: wasEdited ? r.updated_at.toISOString() : null,
+        _createdMs: r.created_at.getTime(),
+      };
+    });
+
+    if (sort === 'top') {
+      mapped.sort((a, b) => b.score - a.score || b._createdMs - a._createdMs);
+    }
+
+    const totalCount = mapped.length;
+    const averageRating = totalCount > 0 ? Math.round((ratingSum / totalCount) * 10) / 10 : 0;
+
+    res.json({
+      summary: { averageRating, totalCount, distribution },
+      userReviewId,
+      reviews: mapped.map(({ _createdMs: _c, ...rest }) => rest),
+    });
+  } catch (err) {
+    console.error('list landmark reviews error:', err);
+    res.status(500).json({ error: 'Could not load landmark reviews.' });
+  }
+});
+
+app.post('/api/landmarks/:monumentId/reviews', requireAuth, commentLimiter, async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const monumentId = typeof req.params.monumentId === 'string' ? req.params.monumentId.trim() : '';
+    if (!monumentId || monumentId.length > 100 || !/^[a-z0-9_-]+$/i.test(monumentId)) {
+      res.status(400).json({ error: 'Invalid landmark ID.' });
+      return;
+    }
+
+    const rawRating = Number(req.body?.rating);
+    if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5 voxel cubes.' });
+      return;
+    }
+
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (body.length < 3 || body.length > 600) {
+      res.status(400).json({ error: 'Review must be 3–600 characters.' });
+      return;
+    }
+
+    const cooldownMsg = await checkUserModerationCooldown(user.id);
+    if (cooldownMsg) {
+      res.status(429).json({ error: cooldownMsg, code: 'MODERATION_COOLDOWN' });
+      return;
+    }
+
+    const reviewMod = checkContentModeration([{ label: 'review', text: body }], {
+      allowLinks: false,
+    });
+    if (!reviewMod.allowed) {
+      await logModerationAction('review', 'blocked', user.id, 'blocked_submit', reviewMod.category ?? 'policy');
+      res.status(400).json({ error: reviewMod.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
+
+    // Verify user has actually collected this landmark's badge!
+    const userCheck = await pool.query<{
+      unlocked_monuments: string[];
+      avatar_config: ServerAvatarConfig | null;
+    }>(`SELECT unlocked_monuments, avatar_config FROM users WHERE id = $1`, [user.id]);
+    const unlockedList = Array.isArray(userCheck.rows[0]?.unlocked_monuments)
+      ? userCheck.rows[0].unlocked_monuments
+      : [];
+    if (!unlockedList.includes(monumentId)) {
+      res.status(403).json({
+        error: 'Collect this landmark’s badge first to write a verified Explorer Review.',
+      });
+      return;
+    }
+
+    const existingRes = await pool.query<{ id: string }>(
+      `SELECT id FROM landmark_reviews WHERE monument_id = $1 AND user_id = $2`,
+      [monumentId, user.id]
+    );
+    const isUpdate = Boolean(existingRes.rows[0]);
+
+    const upserted = await pool.query<{ id: string; created_at: Date; updated_at: Date }>(
+      `INSERT INTO landmark_reviews (monument_id, user_id, rating, body)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (monument_id, user_id)
+       DO UPDATE SET rating = EXCLUDED.rating, body = EXCLUDED.body, updated_at = NOW()
+       RETURNING id, created_at, updated_at`,
+      [monumentId, user.id, rawRating, body]
+    );
+    const reviewId = upserted.rows[0].id;
+
+    if (!isUpdate) {
+      await pool.query(
+        `INSERT INTO landmark_review_votes (review_id, user_id, value) VALUES ($1, $2, 1) ON CONFLICT DO NOTHING`,
+        [reviewId, user.id]
+      );
+    }
+
+    const xpGranted = await awardServerXp(
+      user.id,
+      'landmark_review',
+      `landmark_review:${monumentId}`,
+      20
+    );
+
+    const voteSumRes = await pool.query<{ sum: string; user_vote: number }>(
+      `SELECT COALESCE(SUM(value), 0)::text AS sum,
+              COALESCE((SELECT value FROM landmark_review_votes WHERE review_id = $1 AND user_id = $2), 0) AS user_vote
+       FROM landmark_review_votes WHERE review_id = $1`,
+      [reviewId, user.id]
+    );
+    const score = Number(voteSumRes.rows[0]?.sum ?? 1);
+    const userVote = (voteSumRes.rows[0]?.user_vote === 1 ? 1 : voteSumRes.rows[0]?.user_vote === -1 ? -1 : 0) as -1 | 0 | 1;
+    const wasEdited = upserted.rows[0].updated_at.getTime() - upserted.rows[0].created_at.getTime() > 2000;
+
+    res.status(isUpdate ? 200 : 201).json({
+      review: {
+        id: reviewId,
+        monumentId,
+        author: user.displayName,
+        handle: `@${user.username}`,
+        homeFlag: user.homeFlag,
+        avatarColor: user.avatarColor,
+        avatarUrl: user.avatarUrl,
+        avatarConfig: userCheck.rows[0]?.avatar_config ?? null,
+        initials: makeInitials(user.displayName, user.username),
+        authorXp: user.totalXp + xpGranted,
+        rating: rawRating as 1 | 2 | 3 | 4 | 5,
+        body,
+        score,
+        userVote,
+        isOwner: true,
+        timestamp: isUpdate ? formatRelativeTime(upserted.rows[0].created_at) : 'Just now',
+        createdAt: upserted.rows[0].created_at.toISOString(),
+        editedAt: wasEdited ? upserted.rows[0].updated_at.toISOString() : null,
+      },
+      xpGranted,
+      isUpdate,
+    });
+  } catch (err) {
+    console.error('upsert landmark review error:', err);
+    res.status(500).json({ error: 'Could not publish your review.' });
+  }
+});
+
+app.post('/api/landmarks/reviews/:id/vote', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const reviewId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(reviewId)) {
+      res.status(400).json({ error: 'Invalid review ID.' });
+      return;
+    }
+
+    const raw = req.body?.value;
+    if (raw !== 1 && raw !== -1 && raw !== 0) {
+      res.status(400).json({ error: 'Vote value must be 1, -1, or 0.' });
+      return;
+    }
+
+    const reviewRes = await pool.query<{ id: string; user_id: string; monument_id: string; body: string }>(
+      `SELECT id, user_id, monument_id, body FROM landmark_reviews WHERE id = $1`,
+      [reviewId]
+    );
+    const review = reviewRes.rows[0];
+    if (!review) {
+      res.status(404).json({ error: 'Review not found.' });
+      return;
+    }
+
+    const existingRes = await pool.query<{ value: number }>(
+      `SELECT value FROM landmark_review_votes WHERE review_id = $1 AND user_id = $2`,
+      [reviewId, userId]
+    );
+    const currentVote = existingRes.rows[0]?.value ?? 0;
+    const nextVote: -1 | 0 | 1 = raw === currentVote ? 0 : raw;
+
+    let voterXpGranted = 0;
+    if (nextVote === 0) {
+      await pool.query(`DELETE FROM landmark_review_votes WHERE review_id = $1 AND user_id = $2`, [
+        reviewId,
+        userId,
+      ]);
+    } else {
+      await pool.query(
+        `INSERT INTO landmark_review_votes (review_id, user_id, value)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (review_id, user_id) DO UPDATE SET value = EXCLUDED.value`,
+        [reviewId, userId, nextVote]
+      );
+      if (nextVote === 1 && review.user_id !== userId) {
+        await awardServerXp(review.user_id, 'upvote_received', `review_upvote:${reviewId}:${userId}`, 5);
+        void createNotification({
+          recipientUserId: review.user_id,
+          actorUserId: userId,
+          actorName: req.user!.displayName,
+          actorHandle: `@${req.user!.username}`,
+          type: 'review_upvote',
+          title: `${req.user!.displayName} upvoted your landmark review`,
+          body: review.body.slice(0, 140),
+          monumentId: review.monument_id,
+          dedupeKey: `review_upvote:${reviewId}:${userId}`,
+        });
+        voterXpGranted = await awardServerXp(
+          userId,
+          'forum_helpful_voter',
+          `helpful_review:${reviewId}:${userId}`,
+          2
+        );
+      }
+    }
+
+    const sumRes = await pool.query<{ sum: string }>(
+      `SELECT COALESCE(SUM(value), 0)::text AS sum FROM landmark_review_votes WHERE review_id = $1`,
+      [reviewId]
+    );
+    const score = Number(sumRes.rows[0]?.sum ?? 0);
+
+    if (score <= AUTO_REMOVE_DOWNVOTE_THRESHOLD) {
+      await autoRemoveReview(
+        reviewId,
+        review.user_id,
+        `Auto-removed at ${score} score (<= ${AUTO_REMOVE_DOWNVOTE_THRESHOLD} downvote threshold)`,
+        score
+      );
+      res.json({
+        reviewId,
+        score,
+        userVote: nextVote,
+        voterXpGranted,
+        autoRemoved: true,
+        removedReason: 'Review removed by community moderation.',
+      });
+      return;
+    }
+
+    res.json({
+      reviewId,
+      score,
+      userVote: nextVote,
+      voterXpGranted,
+      autoRemoved: false,
+    });
+  } catch (err) {
+    console.error('vote landmark review error:', err);
+    res.status(500).json({ error: 'Could not update vote.' });
+  }
+});
+
+/* ---------------- Community Reporting (3 unique reports -> auto-remove) ---------------- */
+app.post('/api/community/report', requireAuth, commentLimiter, async (req: Request, res: Response) => {
+  try {
+    const reporterId = req.user!.id;
+    const targetType =
+      req.body?.targetType === 'post' ||
+      req.body?.targetType === 'comment' ||
+      req.body?.targetType === 'review'
+        ? (req.body.targetType as 'post' | 'comment' | 'review')
+        : null;
+    const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
+    const reason =
+      typeof req.body?.reason === 'string' && ALLOWED_REPORT_REASONS.has(req.body.reason.trim())
+        ? req.body.reason.trim()
+        : null;
+    const details = typeof req.body?.details === 'string' ? req.body.details.trim().slice(0, 300) : '';
+
+    if (!targetType || !/^[0-9a-f-]{36}$/i.test(targetId) || !reason) {
+      res.status(400).json({ error: 'Please select a valid report reason.' });
+      return;
+    }
+
+    let authorUserId: string | null = null;
+    if (targetType === 'post') {
+      const r = await pool.query<{ id: string; user_id: string | null }>(
+        `SELECT id, user_id FROM community_posts WHERE id = $1`,
+        [targetId]
+      );
+      if (!r.rows[0]) {
+        res.status(404).json({ error: 'Post not found.' });
+        return;
+      }
+      authorUserId = r.rows[0].user_id;
+    } else if (targetType === 'comment') {
+      const r = await pool.query<{ id: string; user_id: string | null; is_deleted: boolean }>(
+        `SELECT id, user_id, is_deleted FROM community_comments WHERE id = $1`,
+        [targetId]
+      );
+      if (!r.rows[0] || r.rows[0].is_deleted) {
+        res.status(404).json({ error: 'Reply not found.' });
+        return;
+      }
+      authorUserId = r.rows[0].user_id;
+    } else {
+      const r = await pool.query<{ id: string; user_id: string }>(
+        `SELECT id, user_id FROM landmark_reviews WHERE id = $1`,
+        [targetId]
+      );
+      if (!r.rows[0]) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+      authorUserId = r.rows[0].user_id;
+    }
+
+    if (authorUserId && authorUserId === reporterId) {
+      res.status(400).json({ error: 'You cannot report your own content (use Delete instead).' });
+      return;
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO community_reports (target_type, target_id, reporter_user_id, reason, details)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (target_type, target_id, reporter_user_id) DO NOTHING
+       RETURNING id`,
+      [targetType, targetId, reporterId, reason, details]
+    );
+    if (inserted.rowCount === 0) {
+      res.status(409).json({ error: 'You have already reported this item.' });
+      return;
+    }
+
+    const countRes = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM community_reports WHERE target_type = $1 AND target_id = $2`,
+      [targetType, targetId]
+    );
+    const reportCount = Number(countRes.rows[0]?.cnt ?? 1);
+
+    let autoRemoved = false;
+    let softDeleted = false;
+    if (reportCount >= AUTO_REMOVE_REPORT_THRESHOLD) {
+      autoRemoved = true;
+      const removeReason = `Auto-removed after ${reportCount} community reports (latest: ${reason})`;
+      if (targetType === 'post') {
+        await autoRemovePost(targetId, authorUserId, removeReason, null);
+      } else if (targetType === 'comment') {
+        const resDel = await autoRemoveComment(targetId, authorUserId, removeReason, null);
+        softDeleted = resDel.softDeleted;
+      } else {
+        await autoRemoveReview(targetId, authorUserId, removeReason, null);
+      }
+    }
+
+    res.status(201).json({
+      ok: true,
+      autoRemoved,
+      softDeleted,
+      message: autoRemoved
+        ? 'Thank you — this content has been removed by community moderation.'
+        : 'Report submitted. Thank you for helping keep Voxel Globe respectful!',
+    });
+  } catch (err) {
+    console.error('report content error:', err);
+    res.status(500).json({ error: 'Could not submit report.' });
+  }
+});
+
+app.delete('/api/landmarks/reviews/:id', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const reviewId = typeof req.params.id === 'string' ? req.params.id : '';
+    if (!/^[0-9a-f-]{36}$/i.test(reviewId)) {
+      res.status(400).json({ error: 'Invalid review ID.' });
+      return;
+    }
+    const del = await pool.query(
+      `DELETE FROM landmark_reviews WHERE id = $1 AND user_id = $2 RETURNING id`,
+      [reviewId, userId]
+    );
+    if (del.rowCount === 0) {
+      res.status(404).json({ error: 'Review not found or not yours.' });
+      return;
+    }
+    res.json({ ok: true, id: reviewId });
+  } catch (err) {
+    console.error('delete landmark review error:', err);
+    res.status(500).json({ error: 'Could not delete review.' });
+  }
+});
+
+/* ---------------- In-App User Feedback & Bug Reports ---------------- */
+const ALLOWED_FEEDBACK_CATEGORIES = new Set(['bug', 'landmark_request', 'feature', 'other']);
+
+app.post('/api/feedback', postLimiter, async (req: Request, res: Response) => {
+  try {
+    const category = typeof req.body?.category === 'string' ? req.body.category.trim() : 'other';
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 1200) : '';
+    const pageUrl = typeof req.body?.pageUrl === 'string' ? req.body.pageUrl.trim().slice(0, 300) : '';
+    const guestEmail = typeof req.body?.contactEmail === 'string' ? req.body.contactEmail.trim().slice(0, 160) : '';
+
+    if (!ALLOWED_FEEDBACK_CATEGORIES.has(category)) {
+      res.status(400).json({ error: 'Please select a valid feedback category.' });
+      return;
+    }
+    if (message.length < 8) {
+      res.status(400).json({ error: 'Please share at least 8 characters of detail so we can help.' });
+      return;
+    }
+    if (guestEmail && !req.user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail)) {
+      res.status(400).json({ error: 'Please enter a valid contact email or leave it blank.' });
+      return;
+    }
+
+    const mod = checkContentModeration([{ label: 'feedback', text: message }], { maxExternalLinks: 2 });
+    if (!mod.allowed) {
+      res.status(400).json({ error: mod.reason, code: 'MODERATION_BLOCKED' });
+      return;
+    }
+
+    const userId = req.user?.id ?? null;
+    const authorHandle = req.user ? `@${req.user.username}` : 'Guest';
+    const authorEmail = req.user ? req.user.email : guestEmail;
+    const userAgent = (req.get('user-agent') ?? '').slice(0, 240);
+
+    const ins = await pool.query<{ id: string }>(
+      `INSERT INTO user_feedback (user_id, author_handle, author_email, category, message, page_url, user_agent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id`,
+      [userId, authorHandle, authorEmail, category, message, pageUrl, userAgent]
+    );
+
+    res.status(201).json({
+      ok: true,
+      id: ins.rows[0].id,
+      message: 'Thanks! Your feedback was sent straight to the Voxel Globe team.',
+    });
+  } catch (err) {
+    console.error('feedback submit error:', err);
+    res.status(500).json({ error: 'Could not submit feedback right now.' });
+  }
+});
+
+/* ---------------- User Notifications ---------------- */
+app.get('/api/notifications', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const [itemsRes, unreadRes] = await Promise.all([
+      pool.query<{
+        id: string;
+        type: string;
+        actor_name: string;
+        actor_handle: string;
+        title: string;
+        body: string;
+        country_id: string;
+        post_id: string | null;
+        monument_id: string;
+        is_read: boolean;
+        created_at: Date;
+      }>(
+        `SELECT id, type, actor_name, actor_handle, title, body, country_id, post_id, monument_id, is_read, created_at
+         FROM user_notifications
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 35`,
+        [userId]
+      ),
+      pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM user_notifications WHERE user_id = $1 AND is_read = FALSE`,
+        [userId]
+      ),
+    ]);
+
+    res.json({
+      unreadCount: Number(unreadRes.rows[0]?.cnt ?? 0),
+      notifications: itemsRes.rows.map((n) => ({
+        id: n.id,
+        type: n.type,
+        actorName: n.actor_name,
+        actorHandle: n.actor_handle,
+        title: n.title,
+        body: n.body,
+        countryId: n.country_id,
+        postId: n.post_id,
+        monumentId: n.monument_id || null,
+        isRead: n.is_read,
+        createdAt: n.created_at.toISOString(),
+      })),
+    });
+  } catch (err) {
+    console.error('notifications fetch error:', err);
+    res.status(500).json({ error: 'Could not load notifications.' });
+  }
+});
+
+app.post('/api/notifications/read', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const all = req.body?.all === true;
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+
+    if (all) {
+      await pool.query(`UPDATE user_notifications SET is_read = TRUE WHERE user_id = $1 AND is_read = FALSE`, [userId]);
+    } else if (/^[0-9a-f-]{36}$/i.test(id)) {
+      await pool.query(`UPDATE user_notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2`, [id, userId]);
+    }
+
+    const unreadRes = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM user_notifications WHERE user_id = $1 AND is_read = FALSE`,
+      [userId]
+    );
+    res.json({ ok: true, unreadCount: Number(unreadRes.rows[0]?.cnt ?? 0) });
+  } catch (err) {
+    console.error('notifications read error:', err);
+    res.status(500).json({ error: 'Could not update notifications.' });
   }
 });
 

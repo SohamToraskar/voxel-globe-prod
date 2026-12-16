@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Tag } from 'lucide-react';
+import { MessageSquarePlus, Tag } from 'lucide-react';
 
 interface HealthSnapshot {
   ok: boolean;
@@ -8,7 +8,7 @@ interface HealthSnapshot {
 }
 
 /** Subtle bottom-right version pill (clickable for build commit, date & live API version). */
-export const VersionBadge: React.FC = () => {
+export const VersionBadge: React.FC<{ onOpenFeedback?: () => void }> = ({ onOpenFeedback }) => {
   const [open, setOpen] = useState(false);
   const [health, setHealth] = useState<HealthSnapshot | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -76,6 +76,32 @@ export const VersionBadge: React.FC = () => {
               )}
             </span>
           </div>
+          {onOpenFeedback && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenFeedback();
+              }}
+              style={{
+                marginTop: '8px',
+                width: '100%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '6px 9px',
+                fontSize: '11px',
+                fontWeight: 700,
+                color: '#7dd3fc',
+                background: 'rgba(14, 165, 233, 0.14)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                cursor: 'pointer',
+              }}
+            >
+              <MessageSquarePlus size={12} /> Send Feedback / Report Bug
+            </button>
+          )}
         </div>
       )}
 

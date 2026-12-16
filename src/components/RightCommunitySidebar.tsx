@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Compass,
   ExternalLink,
+  Flag,
   Flame,
   Maximize2,
   MessageSquare,
@@ -31,6 +32,7 @@ import { getRankProgress } from '../data/progression';
 import { VoxelAvatar } from './VoxelAvatar';
 import { RightSidebarFeedSkeleton, VoxelSpinner } from './VoxelSkeletons';
 import type { ShareTarget } from './SharePostModal';
+import type { ReportTarget } from './ReportModal';
 import {
   createCommunityPost,
   deleteCommunityPost,
@@ -68,6 +70,8 @@ interface RightCommunitySidebarProps {
   onOpenProfile: (handle: string) => void;
   onXpEarned?: (amount: number, label: string) => void;
   onShareTarget?: (target: ShareTarget) => void;
+  onReportTarget?: (target: ReportTarget) => void;
+  onModerationNotice?: (message: string) => void;
   onOpenAuth: () => void;
   onRefreshGlobal: () => Promise<void>;
   onDismiss: () => void;
@@ -90,6 +94,8 @@ export const RightCommunitySidebar: React.FC<RightCommunitySidebarProps> = ({
   onOpenProfile,
   onXpEarned,
   onShareTarget,
+  onReportTarget,
+  onModerationNotice,
   onOpenAuth,
   onRefreshGlobal,
   onDismiss,
@@ -208,6 +214,13 @@ export const RightCommunitySidebar: React.FC<RightCommunitySidebarProps> = ({
 
     try {
       const updated = await voteCommunityPost(postId, nextVal);
+      if (updated.autoRemoved) {
+        setPosts((prev) => prev.filter((p) => p.id !== postId));
+        onModerationNotice?.(
+          updated.removedReason ?? 'Post removed by community moderation.'
+        );
+        return;
+      }
       setPosts((prev) =>
         prev.map((p) =>
           p.id === postId
@@ -1028,7 +1041,7 @@ export const RightCommunitySidebar: React.FC<RightCommunitySidebarProps> = ({
                         </button>
                       </div>
 
-                      {post.isOwner && (
+                      {post.isOwner ? (
                         <button
                           type="button"
                           onClick={() => handleDelete(post.id)}
@@ -1044,6 +1057,35 @@ export const RightCommunitySidebar: React.FC<RightCommunitySidebarProps> = ({
                         >
                           <Trash2 size={12} />
                         </button>
+                      ) : (
+                        onReportTarget && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!user) {
+                                onOpenAuth();
+                                return;
+                              }
+                              onReportTarget({
+                                targetType: 'post',
+                                targetId: post.id,
+                                label: `“${post.title}”`,
+                                onRemoved: () => setPosts((prev) => prev.filter((p) => p.id !== post.id)),
+                              });
+                            }}
+                            title="Report post"
+                            style={{
+                              padding: '4px 6px',
+                              color: '#64748b',
+                              background: 'rgba(15, 23, 42, 0.65)',
+                              border: '1px solid rgba(148, 197, 255, 0.14)',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Flag size={11} />
+                          </button>
+                        )
                       )}
                     </div>
                   </article>

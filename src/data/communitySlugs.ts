@@ -119,11 +119,17 @@ export function buildProfilePath(username: string): string {
 export type ParsedAppRoute =
   | { kind: 'community'; countryId: string; postId: string | null }
   | { kind: 'profile'; username: string }
+  | { kind: 'dashboard' }
   | { kind: 'globe' };
 
 /** Parses both clean paths (/g/india, /g/india/post/<id>, /u/<user>) and legacy query params (?g=, ?post=, ?u=). */
 export function parseAppRoute(pathname: string, search: string): ParsedAppRoute {
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+
+  // 0. Stealth admin dashboard route (supports both /dashboard and /dashaboard)
+  if (/^\/(?:dashboard|dashaboard)$/i.test(cleanPath)) {
+    return { kind: 'dashboard' };
+  }
 
   // 1. Clean Reddit-style G/ paths: /g/:slug or /g/:slug/post/:postId
   const geoPostMatch = cleanPath.match(/^\/g\/([^/]+)\/post\/([^/]+)$/i);

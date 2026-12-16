@@ -188,6 +188,11 @@ export async function initDatabase(): Promise<void> {
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_badge_ids JSONB NOT NULL DEFAULT '[]'::jsonb;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_post_day TEXT NOT NULL DEFAULT '';`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_post_count INTEGER NOT NULL DEFAULT 0;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_reason TEXT NOT NULL DEFAULT '';`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS muted_until TIMESTAMPTZ;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;`);
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id
       ON users (google_id)
@@ -337,6 +342,137 @@ export async function initDatabase(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_community_memberships_country
       ON community_memberships (country_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS landmark_reviews (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      monument_id TEXT NOT NULL,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating SMALLINT NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      body TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (monument_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_landmark_reviews_monument
+      ON landmark_reviews (monument_id, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS landmark_review_votes (
+      review_id UUID NOT NULL REFERENCES landmark_reviews(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      value SMALLINT NOT NULL CHECK (value IN (-1, 1)),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (review_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS community_reports (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment', 'review')),
+      target_id UUID NOT NULL,
+      reporter_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (target_type, target_id, reporter_user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_community_reports_target
+      ON community_reports (target_type, target_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS moderation_logs (
+      id BIGSERIAL PRIMARY KEY,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      author_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      score_at_action INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_moderation_logs_author_created
+      ON moderation_logs (author_user_id, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id BIGSERIAL PRIMARY KEY,
+      admin_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      admin_email TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT '',
+      target_id TEXT NOT NULL DEFAULT '',
+      details JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
+      ON admin_audit_logs (created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_feedback (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      author_handle TEXT NOT NULL DEFAULT 'Guest',
+      author_email TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL CHECK (category IN ('bug', 'landmark_request', 'feature', 'other')),
+      message TEXT NOT NULL,
+      page_url TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'reviewed', 'resolved')),
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created
+      ON user_feedback (status, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_notifications (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_handle TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      country_id TEXT NOT NULL DEFAULT 'world',
+      post_id UUID,
+      monument_id TEXT NOT NULL DEFAULT '',
+      dedupe_key TEXT,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_notifications_user_read_created
+      ON user_notifications (user_id, is_read, created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_user_notifications_dedupe
+      ON user_notifications (user_id, dedupe_key)
+      WHERE dedupe_key IS NOT NULL;
   `);
 
   // Backfill G/ country_id, community_slug, title, and flair on pre-existing seeded posts

@@ -210,6 +210,8 @@ export interface ExplorerUser {
   avatarUrl?: string | null;
   avatarConfig?: VoxelAvatarConfig | null;
   hasGoogle?: boolean;
+  hasPassword?: boolean;
+  isAdmin?: boolean;
   homeFlag: string;
   bio?: string;
   onboardingCompleted?: boolean;
@@ -309,6 +311,37 @@ export interface ExplorerProfileData {
   recentComments: ExplorerProfileComment[];
   recentXpEvents: { key: string; source: string; xp: number; ts: number }[];
   todayXpBySource?: Record<string, number>;
+}
+
+export interface LandmarkReview {
+  id: string;
+  monumentId: string;
+  author: string;
+  handle: string;
+  homeFlag: string;
+  avatarColor: string;
+  avatarUrl?: string | null;
+  avatarConfig?: VoxelAvatarConfig | null;
+  initials: string;
+  authorXp: number;
+  rating: 1 | 2 | 3 | 4 | 5;
+  body: string;
+  score: number;
+  userVote: -1 | 0 | 1;
+  isOwner: boolean;
+  timestamp: string;
+  createdAt: string;
+  editedAt?: string | null;
+}
+
+export interface LandmarkReviewsResponse {
+  summary: {
+    averageRating: number;
+    totalCount: number;
+    distribution: Record<1 | 2 | 3 | 4 | 5, number>;
+  };
+  userReviewId: string | null;
+  reviews: LandmarkReview[];
 }
 
 export interface SearchResultItem {

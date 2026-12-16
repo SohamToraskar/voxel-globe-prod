@@ -23,6 +23,8 @@ import {
   Users,
   BookmarkCheck,
   CheckCircle2,
+  Flag,
+  Lock,
   Zap,
 } from 'lucide-react';
 import { COMMUNITY_LEADERBOARD } from '../data/questsAndCommunity';
@@ -58,6 +60,7 @@ import { CommunityThreadView } from './CommunityThreadView';
 import { VoxelAvatar } from './VoxelAvatar';
 import { FeedSkeleton, VoxelSpinner } from './VoxelSkeletons';
 import type { ShareTarget } from './SharePostModal';
+import type { ReportTarget } from './ReportModal';
 
 const LOCAL_JOINED_KEY = 'voxel_globe_joined_g_v1';
 
@@ -90,6 +93,8 @@ interface CommunityModalProps {
   onOpenProfile: (handle: string) => void;
   onXpEarned?: (amount: number, label: string) => void;
   onShareTarget?: (target: ShareTarget) => void;
+  onReportTarget?: (target: ReportTarget) => void;
+  onModerationNotice?: (message: string) => void;
   onRouteChange?: (countryId: string, postId: string | null) => void;
   onFlyToCountry: (countryId: string) => void;
   onFlyToMonument: (monumentId: string) => void;
@@ -112,6 +117,8 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
   onOpenProfile,
   onXpEarned,
   onShareTarget,
+  onReportTarget,
+  onModerationNotice,
   onRouteChange,
   onFlyToCountry,
   onFlyToMonument,
@@ -162,19 +169,22 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
     [selectedCountryId]
   );
 
+  const isCountryLocked = selectedCountryId !== 'world';
+  const effectiveComposerCountryId = isCountryLocked ? selectedCountryId : composerCountryId;
+
   const composerCommunity: GeoCommunityMeta = useMemo(
-    () => getGeoCommunityById(composerCountryId),
-    [composerCountryId]
+    () => getGeoCommunityById(effectiveComposerCountryId),
+    [effectiveComposerCountryId]
   );
 
   const countryMonumentsForComposer = useMemo(() => {
-    if (composerCountryId === 'world') return MONUMENTS;
-    return getMonumentsForCountry(composerCountryId);
-  }, [composerCountryId]);
+    if (effectiveComposerCountryId === 'world') return MONUMENTS;
+    return getMonumentsForCountry(effectiveComposerCountryId);
+  }, [effectiveComposerCountryId]);
 
   const filteredComposerMonuments = useMemo(() => {
     const q = composerLandmarkQuery.trim().toLowerCase();
-    if (composerCountryId !== 'world') {
+    if (effectiveComposerCountryId !== 'world') {
       if (!q) return countryMonumentsForComposer;
       return countryMonumentsForComposer.filter(
         (m) =>
@@ -190,7 +200,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
         m.city.toLowerCase().includes(q) ||
         m.countryName.toLowerCase().includes(q)
     );
-  }, [composerCountryId, countryMonumentsForComposer, composerLandmarkQuery]);
+  }, [effectiveComposerCountryId, countryMonumentsForComposer, composerLandmarkQuery]);
 
   const activeCountryLandmarkCount = useMemo(() => {
     if (selectedCountryId === 'world') return MONUMENTS.length;
@@ -418,12 +428,33 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
     playSfx('click');
     try {
       const res = await voteCommunityPost(postId, value);
+      if (res.autoRemoved) {
+        const target = posts.find((p) => p.id === postId) ?? directThreadPost;
+        setPosts((prev) => prev.filter((p) => p.id !== postId));
+        setDirectThreadPost((prev) => (prev?.id === postId ? null : prev));
+        if (openThreadId === postId) setOpenThreadId(null);
+        if (target) {
+          setPostCounts((prev) => ({
+            ...prev,
+            [target.countryId]: Math.max(0, (prev[target.countryId] ?? 1) - 1),
+          }));
+        }
+        onModerationNotice?.(
+          res.removedReason ?? 'Post removed by community moderation.'
+        );
+        return;
+      }
       setPosts((prev) =>
         prev.map((p) =>
           p.id === postId
             ? { ...p, score: res.score, likes: res.score, userVote: res.userVote, liked: res.liked }
             : p
         )
+      );
+      setDirectThreadPost((prev) =>
+        prev && prev.id === postId
+          ? { ...prev, score: res.score, likes: res.score, userVote: res.userVote, liked: res.liked }
+          : prev
       );
       if (res.voterXpGranted && res.voterXpGranted > 0) {
         awardXp('forum_helpful_voter', `helpful_post:${postId}`, res.voterXpGranted);
@@ -472,7 +503,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
       const attachedMon = composerMonumentId
         ? countryMonumentsForComposer.find((m) => m.id === composerMonumentId)
         : undefined;
-      const targetGeo = getGeoCommunityById(composerCountryId);
+      const targetGeo = getGeoCommunityById(effectiveComposerCountryId);
       const res = await createCommunityPost({
         countryId: targetGeo.countryId,
         communitySlug: targetGeo.slug,
@@ -1211,6 +1242,21 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                 onDeletePost={handleDeletePost}
                 onPostEdited={handlePostEdited}
                 onSharePost={(p) => onShareTarget?.({ kind: 'post', post: p })}
+                onReportTarget={(t) =>
+                  onReportTarget?.({
+                    ...t,
+                    onRemoved: (softDeleted) => {
+                      if (t.targetType === 'post') {
+                        setPosts((prev) => prev.filter((p) => p.id !== t.targetId));
+                        setDirectThreadPost((prev) => (prev?.id === t.targetId ? null : prev));
+                        setOpenThreadId(null);
+                      } else {
+                        t.onRemoved?.(softDeleted);
+                      }
+                    },
+                  })
+                }
+                onModerationNotice={onModerationNotice}
                 onCommentCountChange={handleCommentCountChange}
                 onAcceptedAnswerChange={(postId, acceptedCommentId) => {
                   setPosts((prev) =>
@@ -1417,31 +1463,56 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <select
-                        value={composerCountryId}
-                        onChange={(e) => {
-                          setComposerCountryId(e.target.value);
-                          setComposerMonumentId('');
-                          setComposerLandmarkQuery('');
-                        }}
-                        aria-label="Choose G/ Community"
-                        style={{
-                          background: 'rgba(15, 23, 42, 0.92)',
-                          border: '1px solid rgba(148, 197, 255, 0.25)',
-                          borderRadius: '8px',
-                          padding: '5px 9px',
-                          fontSize: '12px',
-                          color: '#f1f5f9',
-                          maxWidth: '240px',
-                        }}
-                      >
-                        <option value="world">🌍 G/World (General)</option>
-                        {allCommunities.map((c) => (
-                          <option key={c.countryId} value={c.countryId}>
-                            {c.flag} {c.displayTag} — {c.name}
-                          </option>
-                        ))}
-                      </select>
+                      {isCountryLocked ? (
+                        <div
+                          title={`Posting locked to ${composerCommunity.displayTag}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            background: 'rgba(15, 23, 42, 0.85)',
+                            border: '1px solid rgba(56, 189, 248, 0.3)',
+                            borderRadius: '8px',
+                            padding: '5px 10px',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            color: '#e2e8f0',
+                            maxWidth: '250px',
+                            userSelect: 'none',
+                          }}
+                        >
+                          <Lock size={12} style={{ color: '#38bdf8', flexShrink: 0 }} />
+                          <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {composerCommunity.flag} {composerCommunity.displayTag} — {composerCommunity.name}
+                          </span>
+                        </div>
+                      ) : (
+                        <select
+                          value={composerCountryId}
+                          onChange={(e) => {
+                            setComposerCountryId(e.target.value);
+                            setComposerMonumentId('');
+                            setComposerLandmarkQuery('');
+                          }}
+                          aria-label="Choose G/ Community"
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.92)',
+                            border: '1px solid rgba(148, 197, 255, 0.25)',
+                            borderRadius: '8px',
+                            padding: '5px 9px',
+                            fontSize: '12px',
+                            color: '#f1f5f9',
+                            maxWidth: '240px',
+                          }}
+                        >
+                          <option value="world">🌍 G/World (General)</option>
+                          {allCommunities.map((c) => (
+                            <option key={c.countryId} value={c.countryId}>
+                              {c.flag} {c.displayTag} — {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
                     <input
@@ -1533,7 +1604,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                         }}
                       >
                         <MapPin size={14} color="#38bdf8" style={{ flexShrink: 0 }} />
-                        {composerCountryId === 'world' && (
+                        {effectiveComposerCountryId === 'world' && (
                           <input
                             type="text"
                             value={composerLandmarkQuery}
@@ -1569,7 +1640,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                           }}
                         >
                           <option value="">
-                            {composerCountryId === 'world'
+                            {effectiveComposerCountryId === 'world'
                               ? `Pin a Global Landmark (${filteredComposerMonuments.length.toLocaleString()} ${
                                   composerLandmarkQuery.trim() ? 'matches' : 'total'
                                 }) — optional`
@@ -1577,7 +1648,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                           </option>
                           {(() => {
                             const visible =
-                              composerCountryId === 'world' && !composerLandmarkQuery.trim()
+                              effectiveComposerCountryId === 'world' && !composerLandmarkQuery.trim()
                                 ? filteredComposerMonuments.slice(0, 200)
                                 : filteredComposerMonuments;
                             if (
@@ -1592,7 +1663,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                             return visible;
                           })().map((m) => (
                             <option key={m.id} value={m.id}>
-                              {composerCountryId === 'world'
+                              {effectiveComposerCountryId === 'world'
                                 ? `${m.countryFlag} ${m.name} — ${m.countryName}`
                                 : `${m.name} (${m.city})`}
                             </option>
@@ -2068,7 +2139,7 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                                 <span>Share</span>
                               </button>
 
-                              {post.isOwner && (
+                              {post.isOwner ? (
                                 <button
                                   type="button"
                                   onClick={() => handleDeletePost(post.id)}
@@ -2085,6 +2156,43 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                                 >
                                   <Trash2 size={12} /> Delete
                                 </button>
+                              ) : (
+                                onReportTarget && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!user) {
+                                        onOpenAuth();
+                                        return;
+                                      }
+                                      onReportTarget({
+                                        targetType: 'post',
+                                        targetId: post.id,
+                                        label: `“${post.title}”`,
+                                        onRemoved: () => {
+                                          setPosts((prev) => prev.filter((p) => p.id !== post.id));
+                                          setPostCounts((prev) => ({
+                                            ...prev,
+                                            [post.countryId]: Math.max(0, (prev[post.countryId] ?? 1) - 1),
+                                          }));
+                                        },
+                                      });
+                                    }}
+                                    title="Report inappropriate content"
+                                    style={{
+                                      marginLeft: 'auto',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      padding: '4px 8px',
+                                      borderRadius: '7px',
+                                      color: '#64748b',
+                                      fontSize: '11px',
+                                    }}
+                                  >
+                                    <Flag size={11} /> Report
+                                  </button>
+                                )
                               )}
                             </div>
                           </div>
@@ -2442,9 +2550,9 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                   <Users size={12} /> G/ Forum Guidelines
                 </div>
                 <ol style={{ margin: 0, paddingLeft: '16px', fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.55 }}>
-                  <li>Keep posts respectful & geography-friendly.</li>
-                  <li>Tag a 3D landmark pin so others can fly right there.</li>
-                  <li>Upvote helpful local tips & lore (+5 XP to authors!).</li>
+                  <li>Keep posts respectful — automated profanity, hate speech &amp; spam filters are active.</li>
+                  <li>Max 3 posts/day &amp; no duplicate flooding or scam links.</li>
+                  <li>Content flagged by the community or heavily downvoted may be automatically removed.</li>
                 </ol>
               </div>
             </aside>

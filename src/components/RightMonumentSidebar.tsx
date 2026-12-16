@@ -16,19 +16,28 @@ import {
   Clock,
   RotateCcw,
 } from 'lucide-react';
-import { MonumentData } from '../types/globe';
+import { ExplorerUser, MonumentData } from '../types/globe';
 import { MonumentPreviewEngine } from '../engine/MonumentPreviewEngine';
 import { buildVoxelMonument } from '../engine/voxelModels';
 import { useIsMobileViewport } from '../hooks/useMediaQuery';
+import { LandmarkReviewsSection } from './LandmarkReviewsSection';
+import type { ReportTarget } from './ReportModal';
 
 interface RightMonumentSidebarProps {
   monument: MonumentData | null;
   isUnlocked: boolean;
+  user?: ExplorerUser | null;
   dailyBadgesRemaining: number;
   dailyBadgeLimit: number;
   onCollectBadge: (monument: MonumentData) => void;
   onUndoBadge: (monument: MonumentData) => void;
   onOpen3DMode: (monument: MonumentData) => void;
+  onSyncBeforeReview?: () => Promise<void>;
+  onOpenAuth?: () => void;
+  onOpenProfile?: (handle: string) => void;
+  onXpEarned?: (amount: number, label: string) => void;
+  onReportTarget?: (target: ReportTarget) => void;
+  onModerationNotice?: (message: string) => void;
   onClose: () => void;
 }
 
@@ -50,11 +59,18 @@ function formatCoord(lat: number, lon: number): string {
 export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
   monument,
   isUnlocked,
+  user = null,
   dailyBadgesRemaining,
   dailyBadgeLimit,
   onCollectBadge,
   onUndoBadge,
   onOpen3DMode,
+  onSyncBeforeReview,
+  onOpenAuth,
+  onOpenProfile,
+  onXpEarned,
+  onReportTarget,
+  onModerationNotice,
   onClose,
 }) => {
   const isMobile = useIsMobileViewport();
@@ -63,6 +79,7 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
   const [voxelCount, setVoxelCount] = useState(0);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [mobileCollapsed, setMobileCollapsed] = useState(false);
+  const [reviewsPaneMode, setReviewsPaneMode] = useState<'split' | 'expanded' | 'collapsed'>('split');
 
   // Mount dedicated 3D preview viewport once
   useEffect(() => {
@@ -83,6 +100,7 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
   useEffect(() => {
     stopAudio();
     setMobileCollapsed(false);
+    setReviewsPaneMode('split');
     if (monument && previewEngineRef.current) {
       const count = previewEngineRef.current.setMonument(monument.modelType, buildVoxelMonument);
       setVoxelCount(count);
@@ -336,126 +354,141 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
         </div>
       )}
 
-      {/* Live Rotating 3D Preview Stage (always mounted so WebGL preview engine stays alive) */}
+      {/* Dual Half-Height Split Panes: Top Half (3D Preview + Landmark Info) & Bottom Half (Voxel Reviews) */}
       <div
-        className="voxel-stage-bg"
         style={{
-          position: 'relative',
-          height: isMobile ? '145px' : '215px',
-          flexShrink: 0,
-          borderBottom: '2px solid rgba(56, 189, 248, 0.24)',
-          display: isMobileMiniBar ? 'none' : 'block',
-          touchAction: 'none',
+          flex: 1,
+          minHeight: 0,
+          display: isMobileMiniBar ? 'none' : 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
         }}
       >
-        <div ref={previewContainerRef} style={{ width: '100%', height: '100%' }} />
-
-        {/* Overlay badges over 3D viewport */}
-        {monument && (
-          <>
-            <div
-              style={{
-                position: 'absolute',
-                top: isMobile ? '8px' : '12px',
-                left: isMobile ? '10px' : '12px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              <span
-                style={{
-                  padding: '4px 9px',
-                  borderRadius: '999px',
-                  fontSize: '10.5px',
-                  fontWeight: 600,
-                  background: 'rgba(8, 13, 28, 0.78)',
-                  border: '1px solid rgba(56, 189, 248, 0.35)',
-                  color: '#7dd3fc',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
-              >
-                <Box size={11} />
-                {voxelCount} Voxels
-              </span>
-              {monument.unesco && (
-                <span
-                  style={{
-                    padding: '4px 8px',
-                    borderRadius: '999px',
-                    fontSize: '10px',
-                    fontWeight: 600,
-                    background: 'rgba(245, 158, 11, 0.18)',
-                    border: '1px solid rgba(251, 191, 36, 0.4)',
-                    color: '#fde68a',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '3px',
-                  }}
-                >
-                  <ShieldCheck size={10} />
-                  UNESCO
-                </span>
-              )}
-            </div>
-
-            {!isMobile && (
-              <button
-                onClick={onClose}
-                title="Close monument panel"
-                style={{
-                  position: 'absolute',
-                  top: '12px',
-                  right: '12px',
-                  width: '28px',
-                  height: '28px',
-                  borderRadius: '8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#cbd5e1',
-                  background: 'rgba(8, 13, 28, 0.72)',
-                  border: '1px solid rgba(148, 197, 255, 0.2)',
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-
-            <div
-              style={{
-                position: 'absolute',
-                bottom: '8px',
-                right: '12px',
-                fontSize: '10px',
-                color: '#94a3b8',
-                background: 'rgba(8, 13, 28, 0.65)',
-                padding: '3px 8px',
-                borderRadius: '999px',
-                pointerEvents: 'none',
-              }}
-            >
-              Drag to orbit 3D preview
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Scrollable Historical Info & Actions */}
-      {monument && !isMobileMiniBar && (
+        {/* TOP HALF (50%): Independently Scrollable 3D Preview + Historical Info & Actions */}
         <div
           className="thin-scroll"
           style={{
-            flex: 1,
+            flex:
+              !monument || reviewsPaneMode === 'collapsed'
+                ? '1 1 100%'
+                : reviewsPaneMode === 'expanded'
+                  ? '0 0 22%'
+                  : '1 1 50%',
             minHeight: 0,
             overflowY: 'auto',
-            padding: isMobile ? '12px 13px' : '15px 16px',
             touchAction: 'pan-y',
             overscrollBehavior: 'contain',
+            transition: 'flex-basis 0.2s ease',
           }}
         >
+          {/* Live Rotating 3D Preview Stage (always mounted so WebGL preview engine stays alive) */}
+          <div
+            className="voxel-stage-bg"
+            style={{
+              position: 'relative',
+              height: isMobile ? '135px' : '185px',
+              flexShrink: 0,
+              borderBottom: '2px solid rgba(56, 189, 248, 0.24)',
+              touchAction: 'none',
+            }}
+          >
+            <div ref={previewContainerRef} style={{ width: '100%', height: '100%' }} />
+
+            {/* Overlay badges over 3D viewport */}
+            {monument && (
+              <>
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: isMobile ? '8px' : '12px',
+                    left: isMobile ? '10px' : '12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: '999px',
+                      fontSize: '10.5px',
+                      fontWeight: 600,
+                      background: 'rgba(8, 13, 28, 0.78)',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      color: '#7dd3fc',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <Box size={11} />
+                    {voxelCount} Voxels
+                  </span>
+                  {monument.unesco && (
+                    <span
+                      style={{
+                        padding: '4px 8px',
+                        borderRadius: '999px',
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        background: 'rgba(245, 158, 11, 0.18)',
+                        border: '1px solid rgba(251, 191, 36, 0.4)',
+                        color: '#fde68a',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                      }}
+                    >
+                      <ShieldCheck size={10} />
+                      UNESCO
+                    </span>
+                  )}
+                </div>
+
+                {!isMobile && (
+                  <button
+                    onClick={onClose}
+                    title="Close monument panel"
+                    style={{
+                      position: 'absolute',
+                      top: '12px',
+                      right: '12px',
+                      width: '28px',
+                      height: '28px',
+                      borderRadius: '8px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#cbd5e1',
+                      background: 'rgba(8, 13, 28, 0.72)',
+                      border: '1px solid rgba(148, 197, 255, 0.2)',
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+
+                <div
+                  style={{
+                    position: 'absolute',
+                    bottom: '8px',
+                    right: '12px',
+                    fontSize: '10px',
+                    color: '#94a3b8',
+                    background: 'rgba(8, 13, 28, 0.65)',
+                    padding: '3px 8px',
+                    borderRadius: '999px',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  Drag to orbit 3D preview
+                </div>
+              </>
+            )}
+          </div>
+
+          {monument && (
+            <div style={{ padding: isMobile ? '11px 13px' : '14px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
             <span style={{ fontSize: '15px' }}>{monument.countryFlag}</span>
             <span style={{ fontSize: '11.5px', color: '#7dd3fc', fontWeight: 500 }}>
@@ -857,8 +890,46 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
               ))}
             </div>
           </div>
+            </div>
+          )}
         </div>
-      )}
+
+        {/* BOTTOM HALF (50%): Independently Scrollable Explorer Voxel Cube Ratings & Reviews */}
+        {monument && (
+          <div
+            style={{
+              flex:
+                reviewsPaneMode === 'expanded'
+                  ? '1 1 78%'
+                  : reviewsPaneMode === 'collapsed'
+                    ? '0 0 auto'
+                    : '0 0 50%',
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              borderTop: '2px solid rgba(56, 189, 248, 0.34)',
+              background: 'rgba(6, 12, 26, 0.72)',
+              transition: 'flex-basis 0.2s ease',
+            }}
+          >
+            <LandmarkReviewsSection
+              monument={monument}
+              isUnlocked={isUnlocked}
+              user={user}
+              paneMode={reviewsPaneMode}
+              onChangePaneMode={setReviewsPaneMode}
+              onCollectBadge={onCollectBadge}
+              onSyncBeforeReview={onSyncBeforeReview}
+              onOpenAuth={onOpenAuth}
+              onOpenProfile={onOpenProfile}
+              onXpEarned={onXpEarned}
+              onReportTarget={onReportTarget}
+              onModerationNotice={onModerationNotice}
+            />
+          </div>
+        )}
+      </div>
     </aside>
   );
 };

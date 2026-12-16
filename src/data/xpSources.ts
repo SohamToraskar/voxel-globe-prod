@@ -12,6 +12,7 @@ export type XpSourceId =
   | 'upvote_received'
   | 'forum_helpful_voter'
   | 'forum_join_community'
+  | 'landmark_review'
   | 'accepted_answer'
   | 'daily_visit'
   | 'quiz_where'
@@ -73,6 +74,13 @@ export const XP_SOURCES: XpSourceDef[] = [
     description: 'Join a country’s G/ community for the first time.',
     xp: 10,
     dailyCap: 50,
+  },
+  {
+    id: 'landmark_review',
+    label: 'Review a collected landmark',
+    description: 'Rate (out of 5 voxel cubes) and review a landmark whose badge you collected.',
+    xp: 20,
+    dailyCap: 100,
   },
   {
     id: 'accepted_answer',

@@ -12,6 +12,7 @@ import {
   Share2,
   Check,
   CheckCircle2,
+  Flag,
   MinusSquare,
   PlusSquare,
   Pencil,
@@ -26,6 +27,7 @@ import {
 import { getRankProgress } from '../data/progression';
 import { VoxelAvatar } from './VoxelAvatar';
 import { ThreadCommentsSkeleton, VoxelSpinner } from './VoxelSkeletons';
+import type { ReportTarget } from './ReportModal';
 import {
   acceptBestAnswer,
   createPostComment,
@@ -90,6 +92,8 @@ interface CommunityThreadViewProps {
     patch: { title: string; flair: string; note: string; editedAt: string }
   ) => void;
   onSharePost?: (post: CommunityPost) => void;
+  onReportTarget?: (target: ReportTarget) => void;
+  onModerationNotice?: (message: string) => void;
   onCommentCountChange: (postId: string, delta: number) => void;
   onAcceptedAnswerChange?: (postId: string, acceptedCommentId: string | null) => void;
   onOpenProfile?: (handle: string) => void;
@@ -108,6 +112,8 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
   onDeletePost,
   onPostEdited,
   onSharePost,
+  onReportTarget,
+  onModerationNotice,
   onCommentCountChange,
   onAcceptedAnswerChange,
   onOpenProfile,
@@ -251,6 +257,31 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
     playSfx('click');
     try {
       const res = await voteComment(commentId, value);
+      if (res.autoRemoved) {
+        if (res.softDeleted) {
+          setComments((prev) =>
+            prev.map((c) =>
+              c.id === commentId
+                ? {
+                    ...c,
+                    isDeleted: true,
+                    isOwner: false,
+                    author: '[removed]',
+                    handle: '',
+                    body: '[removed by community moderation]',
+                  }
+                : c
+            )
+          );
+        } else {
+          setComments((prev) => prev.filter((c) => c.id !== commentId));
+        }
+        onCommentCountChange(post.id, -1);
+        onModerationNotice?.(
+          res.removedReason ?? 'Reply removed by community moderation.'
+        );
+        return;
+      }
       setComments((prev) =>
         prev.map((c) => (c.id === commentId ? { ...c, score: res.score, userVote: res.userVote } : c))
       );
@@ -739,7 +770,7 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
                       );
                     })()}
 
-                  {node.isOwner && (
+                  {node.isOwner ? (
                     <button
                       type="button"
                       onClick={() => handleDeleteComment(node.id)}
@@ -755,6 +786,55 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
                     >
                       <Trash2 size={11} /> Delete
                     </button>
+                  ) : (
+                    onReportTarget && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!user) {
+                            onOpenAuth();
+                            return;
+                          }
+                          onReportTarget({
+                            targetType: 'comment',
+                            targetId: node.id,
+                            label: `reply by ${node.author}`,
+                            onRemoved: (softDeleted) => {
+                              if (softDeleted) {
+                                setComments((prev) =>
+                                  prev.map((c) =>
+                                    c.id === node.id
+                                      ? {
+                                          ...c,
+                                          isDeleted: true,
+                                          isOwner: false,
+                                          author: '[removed]',
+                                          handle: '',
+                                          body: '[removed by community moderation]',
+                                        }
+                                      : c
+                                  )
+                                );
+                              } else {
+                                setComments((prev) => prev.filter((c) => c.id !== node.id));
+                              }
+                              onCommentCountChange(post.id, -1);
+                            },
+                          });
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          fontSize: '11px',
+                          color: '#64748b',
+                          padding: '3px 7px',
+                          borderRadius: '7px',
+                        }}
+                      >
+                        <Flag size={10} /> Report
+                      </button>
+                    )
                   )}
                 </div>
               )}
@@ -1214,7 +1294,7 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
               </button>
             )}
 
-            {post.isOwner && (
+            {post.isOwner ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1236,6 +1316,37 @@ export const CommunityThreadView: React.FC<CommunityThreadViewProps> = ({
               >
                 <Trash2 size={12} /> Delete Post
               </button>
+            ) : (
+              onReportTarget && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!user) {
+                      onOpenAuth();
+                      return;
+                    }
+                    onReportTarget({
+                      targetType: 'post',
+                      targetId: post.id,
+                      label: `“${post.title}”`,
+                    });
+                  }}
+                  style={{
+                    marginLeft: 'auto',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    fontSize: '11.5px',
+                    color: '#94a3b8',
+                    padding: '4px 9px',
+                    borderRadius: '7px',
+                    background: 'rgba(15, 23, 42, 0.65)',
+                    border: '1px solid rgba(148, 197, 255, 0.14)',
+                  }}
+                >
+                  <Flag size={11} /> Report
+                </button>
+              )
             )}
           </div>
         </div>

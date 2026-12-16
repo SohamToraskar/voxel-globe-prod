@@ -5,6 +5,8 @@ import type {
   ExplorerProfileData,
   ExplorerUser,
   ForumSortMode,
+  LandmarkReview,
+  LandmarkReviewsResponse,
   LeaderboardEntry,
 } from '../types/globe';
 import type { XpEvent } from '../engine/xpLedger';
@@ -101,6 +103,30 @@ export function logoutAccount(): Promise<{ ok: boolean }> {
   return apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
 }
 
+export function logoutAllDevices(): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>('/api/auth/logout-all', { method: 'POST' });
+}
+
+export function updateAccountPassword(input: {
+  currentPassword?: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; hasPassword: boolean; message: string }> {
+  return apiFetch<{ ok: boolean; hasPassword: boolean; message: string }>('/api/auth/password', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteMyAccount(input: {
+  confirmUsername: string;
+  password?: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return apiFetch<{ ok: boolean; message: string }>('/api/auth/account', {
+    method: 'DELETE',
+    body: JSON.stringify(input),
+  });
+}
+
 export function updateProfile(input: {
   displayName?: string;
   avatarColor?: string;
@@ -185,6 +211,8 @@ export function voteCommunityPost(
   likes: number;
   liked: boolean;
   voterXpGranted?: number;
+  autoRemoved?: boolean;
+  removedReason?: string;
 }> {
   return apiFetch<{
     postId: string;
@@ -193,6 +221,8 @@ export function voteCommunityPost(
     likes: number;
     liked: boolean;
     voterXpGranted?: number;
+    autoRemoved?: boolean;
+    removedReason?: string;
   }>(`/api/community/posts/${postId}/vote`, {
     method: 'POST',
     body: JSON.stringify({ value }),
@@ -249,8 +279,24 @@ export function createPostComment(
 export function voteComment(
   commentId: string,
   value: -1 | 0 | 1
-): Promise<{ commentId: string; score: number; userVote: -1 | 0 | 1; voterXpGranted?: number }> {
-  return apiFetch<{ commentId: string; score: number; userVote: -1 | 0 | 1; voterXpGranted?: number }>(
+): Promise<{
+  commentId: string;
+  score: number;
+  userVote: -1 | 0 | 1;
+  voterXpGranted?: number;
+  autoRemoved?: boolean;
+  softDeleted?: boolean;
+  removedReason?: string;
+}> {
+  return apiFetch<{
+    commentId: string;
+    score: number;
+    userVote: -1 | 0 | 1;
+    voterXpGranted?: number;
+    autoRemoved?: boolean;
+    softDeleted?: boolean;
+    removedReason?: string;
+  }>(
     `/api/community/comments/${commentId}/vote`,
     {
       method: 'POST',
@@ -319,4 +365,120 @@ export function updateExplorerProfile(input: {
 
 export function fetchLeaderboard(): Promise<{ entries: LeaderboardEntry[]; currentUserRank: number | null }> {
   return apiFetch<{ entries: LeaderboardEntry[]; currentUserRank: number | null }>('/api/leaderboard');
+}
+
+/* ---------------- Landmark Reviews & Voxel Cube Ratings ---------------- */
+export function fetchLandmarkReviews(
+  monumentId: string,
+  sort: 'top' | 'new' = 'top'
+): Promise<LandmarkReviewsResponse> {
+  return apiFetch<LandmarkReviewsResponse>(
+    `/api/landmarks/${encodeURIComponent(monumentId)}/reviews?sort=${sort}`
+  );
+}
+
+export function upsertLandmarkReview(
+  monumentId: string,
+  input: { rating: 1 | 2 | 3 | 4 | 5; body: string }
+): Promise<{ review: LandmarkReview; xpGranted: number; isUpdate: boolean }> {
+  return apiFetch<{ review: LandmarkReview; xpGranted: number; isUpdate: boolean }>(
+    `/api/landmarks/${encodeURIComponent(monumentId)}/reviews`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function voteLandmarkReview(
+  reviewId: string,
+  value: -1 | 0 | 1
+): Promise<{
+  reviewId: string;
+  score: number;
+  userVote: -1 | 0 | 1;
+  voterXpGranted?: number;
+  autoRemoved?: boolean;
+  removedReason?: string;
+}> {
+  return apiFetch<{
+    reviewId: string;
+    score: number;
+    userVote: -1 | 0 | 1;
+    voterXpGranted?: number;
+    autoRemoved?: boolean;
+    removedReason?: string;
+  }>(`/api/landmarks/reviews/${reviewId}/vote`, {
+    method: 'POST',
+    body: JSON.stringify({ value }),
+  });
+}
+
+export function deleteLandmarkReview(reviewId: string): Promise<{ ok: boolean; id: string }> {
+  return apiFetch<{ ok: boolean; id: string }>(`/api/landmarks/reviews/${reviewId}`, {
+    method: 'DELETE',
+  });
+}
+
+export type ReportReason = 'spam' | 'harassment' | 'hate_speech' | 'inappropriate' | 'misinformation';
+
+export function reportCommunityContent(input: {
+  targetType: 'post' | 'comment' | 'review';
+  targetId: string;
+  reason: ReportReason;
+  details?: string;
+}): Promise<{
+  ok: boolean;
+  autoRemoved: boolean;
+  softDeleted?: boolean;
+  message: string;
+}> {
+  return apiFetch<{
+    ok: boolean;
+    autoRemoved: boolean;
+    softDeleted?: boolean;
+    message: string;
+  }>('/api/community/report', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export type FeedbackCategory = 'bug' | 'landmark_request' | 'feature' | 'other';
+
+export function submitUserFeedback(input: {
+  category: FeedbackCategory;
+  message: string;
+  contactEmail?: string;
+  pageUrl?: string;
+}): Promise<{ ok: boolean; id: string; message: string }> {
+  return apiFetch<{ ok: boolean; id: string; message: string }>('/api/feedback', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export interface UserNotification {
+  id: string;
+  type: 'reply_post' | 'reply_comment' | 'best_answer' | 'post_upvote' | 'comment_upvote' | 'review_upvote' | string;
+  actorName: string;
+  actorHandle: string;
+  title: string;
+  body: string;
+  countryId: string;
+  postId: string | null;
+  monumentId: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export function fetchNotifications(): Promise<{ unreadCount: number; notifications: UserNotification[] }> {
+  return apiFetch<{ unreadCount: number; notifications: UserNotification[] }>('/api/notifications');
+}
+
+export function markNotificationsRead(input: { id?: string; all?: boolean }): Promise<{ ok: boolean; unreadCount: number }> {
+  return apiFetch<{ ok: boolean; unreadCount: number }>('/api/notifications/read', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }

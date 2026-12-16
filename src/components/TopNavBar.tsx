@@ -16,6 +16,7 @@ import {
   Globe2,
   Gamepad2,
   Map as MapIcon,
+  MessageSquarePlus,
   User,
 } from 'lucide-react';
 import { ExplorerUser, NavTab, SearchResultItem } from '../types/globe';
@@ -23,6 +24,7 @@ import { MONUMENTS } from '../data/monuments';
 import { CountryGeometryRecord } from '../data/worldGeography';
 import { MonumentThumbnail } from './MonumentThumbnail';
 import { VoxelAvatar } from './VoxelAvatar';
+import { NotificationsBell } from './NotificationsBell';
 import { useIsMobileViewport } from '../hooks/useMediaQuery';
 import { isSfxMuted, playSfx, setSfxMuted, subscribeSfxMuted } from '../engine/sfx';
 
@@ -38,6 +40,9 @@ interface TopNavBarProps {
   onBrandClick: () => void;
   user: ExplorerUser | null;
   onOpenAuth: () => void;
+  onOpenFeedback?: () => void;
+  onOpenNotificationPost?: (countryId: string, postId: string) => void;
+  onOpenNotificationMonument?: (monumentId: string) => void;
 }
 
 /** Lowercase + strip diacritics so "Sao Paulo" matches "São Paulo". */
@@ -472,6 +477,9 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   onBrandClick,
   user,
   onOpenAuth,
+  onOpenFeedback,
+  onOpenNotificationPost,
+  onOpenNotificationMonument,
 }) => {
   const isMobile = useIsMobileViewport();
   const [query, setQuery] = useState('');
@@ -975,6 +983,20 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
             >
               <Keyboard size={16} />
             </button>
+            {onOpenFeedback && (
+              <button
+                type="button"
+                className="tnb-icon-btn"
+                onClick={() => {
+                  playSfx('click');
+                  onOpenFeedback();
+                }}
+                title="Send feedback, report a bug, or request a landmark"
+                aria-label="Send feedback"
+              >
+                <MessageSquarePlus size={16} />
+              </button>
+            )}
           </div>
 
           {/* Unlocked Monuments Tracker Badge */}
@@ -989,6 +1011,15 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
             </span>
             <span className="tracker-label">Unlocked</span>
           </button>
+
+          {/* In-App Notifications Bell (signed-in users) */}
+          {user && onOpenNotificationPost && onOpenNotificationMonument && (
+            <NotificationsBell
+              userId={user.id}
+              onOpenPost={onOpenNotificationPost}
+              onOpenMonument={onOpenNotificationMonument}
+            />
+          )}
 
           {/* Explorer Account / Sign In Button */}
           <button

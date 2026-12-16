@@ -1,26 +1,35 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Calendar,
   Check,
   CheckCircle2,
   Cloud,
   Compass,
+  Eye,
+  EyeOff,
   Flame,
   Globe2,
+  KeyRound,
   LogOut,
   MessageSquare,
   Palette,
+  Shield,
   Sparkles,
+  Trash2,
   Trophy,
   X,
   Zap,
 } from 'lucide-react';
 import type { ExplorerProfileData, ExplorerUser } from '../types/globe';
 import {
+  deleteMyAccount,
   fetchAuthProviders,
   fetchExplorerProfile,
   GOOGLE_AUTH_URL,
+  logoutAllDevices,
+  updateAccountPassword,
   updateExplorerProfile,
   type AuthSessionResponse,
 } from '../api/client';
@@ -40,6 +49,7 @@ const FORUM_XP_SOURCE_IDS = new Set<string>([
   'upvote_received',
   'forum_helpful_voter',
   'forum_join_community',
+  'landmark_review',
   'accepted_answer',
 ]);
 
@@ -57,6 +67,7 @@ const SOURCE_ICONS: Record<string, string> = {
   upvote_received: '🔥',
   forum_helpful_voter: '👍',
   forum_join_community: '🌐',
+  landmark_review: '🧊',
   accepted_answer: '🏆',
   daily_visit: '☀️',
   quiz_where: '🗺️',
@@ -106,9 +117,11 @@ interface ExplorerProfileModalProps {
   onOpenPost: (countryId: string, postId: string) => void;
   onProfileSaved?: (session: AuthSessionResponse) => void;
   onLogout?: () => Promise<void>;
+  onPasswordUpdated?: () => void;
+  onAccountDeleted?: () => Promise<void>;
 }
 
-type ProfileTab = 'overview' | 'posts' | 'comments' | 'rewards';
+type ProfileTab = 'overview' | 'posts' | 'comments' | 'rewards' | 'security';
 type RewardFilter = 'all' | 'forum' | 'quiz' | 'daily';
 
 function formatMemberDate(iso: string): string {
@@ -140,6 +153,8 @@ export const ExplorerProfileModal: React.FC<ExplorerProfileModalProps> = ({
   onOpenPost,
   onProfileSaved,
   onLogout,
+  onPasswordUpdated,
+  onAccountDeleted,
 }) => {
   const [profile, setProfile] = useState<ExplorerProfileData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -161,6 +176,20 @@ export const ExplorerProfileModal: React.FC<ExplorerProfileModalProps> = ({
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Account & Security state (personal only)
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [deleteExpanded, setDeleteExpanded] = useState(false);
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState('');
+  const [deleteConfirmPw, setDeleteConfirmPw] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -965,7 +994,10 @@ export const ExplorerProfileModal: React.FC<ExplorerProfileModalProps> = ({
                   { id: 'posts' as const, label: `Posts (${profile.stats.postCount})`, icon: <Globe2 size={13} /> },
                   { id: 'comments' as const, label: `Replies (${profile.stats.commentCount})`, icon: <MessageSquare size={13} /> },
                   ...(profile.isSelf
-                    ? [{ id: 'rewards' as const, label: 'My Reward Log', icon: <Sparkles size={13} /> }]
+                    ? [
+                        { id: 'rewards' as const, label: 'My Reward Log', icon: <Sparkles size={13} /> },
+                        { id: 'security' as const, label: 'Account & Security', icon: <Shield size={13} /> },
+                      ]
                     : []),
                 ].map((t) => {
                   const active = activeTab === t.id;
@@ -1336,6 +1368,473 @@ export const ExplorerProfileModal: React.FC<ExplorerProfileModalProps> = ({
                           </div>
                         );
                       })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'security' && profile.isSelf && currentUser && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {/* Sign-In Methods & Sessions */}
+                  <div className="glass-card" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#7dd3fc', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Shield size={13} /> SIGN-IN &amp; SESSIONS
+                      </span>
+                      <span style={{ fontSize: '11px', color: '#94a3b8' }}>{currentUser.email}</span>
+                    </div>
+
+                    {(currentUser.hasGoogle || googleEnabled) && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          padding: '9px 11px',
+                          background: 'rgba(8, 14, 30, 0.72)',
+                          border: '1px solid rgba(148, 197, 255, 0.14)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                          <GoogleMark size={16} />
+                          <div>
+                            <div style={{ fontSize: '12px', fontWeight: 700, color: '#f1f5f9' }}>
+                              {currentUser.hasGoogle ? 'Google Account Connected' : 'Connect Google Sign-In'}
+                            </div>
+                            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
+                              {currentUser.hasGoogle
+                                ? 'One-click Google sign-in is enabled on this passport.'
+                                : 'Link your Google account for faster one-click login.'}
+                            </div>
+                          </div>
+                        </div>
+                        {currentUser.hasGoogle ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '3px 8px',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              color: '#6ee7b7',
+                              background: 'rgba(16, 185, 129, 0.16)',
+                              border: '1px solid rgba(52, 211, 153, 0.35)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Check size={11} /> Linked
+                          </span>
+                        ) : (
+                          <a
+                            href={GOOGLE_AUTH_URL}
+                            style={{
+                              padding: '5px 10px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              color: '#e0f2fe',
+                              background: 'rgba(14, 165, 233, 0.22)',
+                              border: '1px solid rgba(56, 189, 248, 0.45)',
+                              textDecoration: 'none',
+                              flexShrink: 0,
+                            }}
+                          >
+                            Connect
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        flexWrap: 'wrap',
+                        padding: '9px 11px',
+                        background: 'rgba(8, 14, 30, 0.72)',
+                        border: '1px solid rgba(148, 197, 255, 0.14)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: '#f1f5f9' }}>Active Sessions</div>
+                        <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
+                          Sign out of Voxel Globe on every browser and device.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={loggingOutAll}
+                        onClick={async () => {
+                          setLoggingOutAll(true);
+                          try {
+                            await logoutAllDevices();
+                            await onLogout?.();
+                          } catch {
+                            setLoggingOutAll(false);
+                          }
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '6px 11px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          color: '#e2e8f0',
+                          background: 'rgba(30, 41, 59, 0.85)',
+                          border: '1px solid rgba(148, 197, 255, 0.25)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <LogOut size={12} />
+                        {loggingOutAll ? 'Signing out...' : 'Sign Out All Devices'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Change Password / Set Backup Password */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setPwFeedback(null);
+                      if (newPw.length < 8) {
+                        setPwFeedback({ kind: 'err', text: 'New password must be at least 8 characters.' });
+                        return;
+                      }
+                      if (newPw !== confirmPw) {
+                        setPwFeedback({ kind: 'err', text: 'New passwords do not match.' });
+                        return;
+                      }
+                      setPwSaving(true);
+                      try {
+                        const res = await updateAccountPassword({
+                          currentPassword: currentUser.hasPassword ? currentPw : undefined,
+                          newPassword: newPw,
+                        });
+                        setCurrentPw('');
+                        setNewPw('');
+                        setConfirmPw('');
+                        setPwFeedback({ kind: 'ok', text: res.message });
+                        onPasswordUpdated?.();
+                      } catch (err) {
+                        setPwFeedback({
+                          kind: 'err',
+                          text: err instanceof Error ? err.message : 'Could not update password.',
+                        });
+                      } finally {
+                        setPwSaving(false);
+                      }
+                    }}
+                    className="glass-card"
+                    style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#c4b5fd', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <KeyRound size={13} />
+                        {currentUser.hasPassword ? 'CHANGE PASSWORD' : 'SET A BACKUP PASSWORD'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPw((v) => !v)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          fontSize: '10.5px',
+                          color: '#94a3b8',
+                          background: 'transparent',
+                          border: 'none',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {showPw ? <EyeOff size={12} /> : <Eye size={12} />}
+                        {showPw ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#94a3b8', lineHeight: 1.45 }}>
+                      {currentUser.hasPassword
+                        ? 'Updating your password also signs out other browsers & devices automatically.'
+                        : 'You signed in with Google. Optionally set a password (8+ chars) if you ever want to log in with email too.'}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+                      {currentUser.hasPassword && (
+                        <input
+                          type={showPw ? 'text' : 'password'}
+                          value={currentPw}
+                          onChange={(e) => setCurrentPw(e.target.value)}
+                          placeholder="Current password"
+                          autoComplete="current-password"
+                          required
+                          style={{
+                            padding: '8px 10px',
+                            background: 'rgba(8, 14, 30, 0.85)',
+                            border: '1px solid rgba(148, 197, 255, 0.22)',
+                            color: '#f8fafc',
+                            fontSize: '12px',
+                          }}
+                        />
+                      )}
+                      <input
+                        type={showPw ? 'text' : 'password'}
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        placeholder="New password (8+ chars)"
+                        autoComplete="new-password"
+                        minLength={8}
+                        maxLength={128}
+                        required
+                        style={{
+                          padding: '8px 10px',
+                          background: 'rgba(8, 14, 30, 0.85)',
+                          border: '1px solid rgba(148, 197, 255, 0.22)',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <input
+                        type={showPw ? 'text' : 'password'}
+                        value={confirmPw}
+                        onChange={(e) => setConfirmPw(e.target.value)}
+                        placeholder="Confirm new password"
+                        autoComplete="new-password"
+                        minLength={8}
+                        maxLength={128}
+                        required
+                        style={{
+                          padding: '8px 10px',
+                          background: 'rgba(8, 14, 30, 0.85)',
+                          border: '1px solid rgba(148, 197, 255, 0.22)',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                        }}
+                      />
+                    </div>
+
+                    {pwFeedback && (
+                      <div
+                        style={{
+                          fontSize: '11.5px',
+                          padding: '7px 10px',
+                          background: pwFeedback.kind === 'ok' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                          border: `1px solid ${pwFeedback.kind === 'ok' ? 'rgba(52, 211, 153, 0.4)' : 'rgba(251, 113, 133, 0.4)'}`,
+                          color: pwFeedback.kind === 'ok' ? '#6ee7b7' : '#fda4af',
+                        }}
+                      >
+                        {pwFeedback.text}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="submit"
+                        disabled={pwSaving}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '7px 14px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          color: '#fff',
+                          background: 'linear-gradient(135deg, #0284c7, #4f46e5)',
+                          border: '1px solid rgba(125, 211, 252, 0.45)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {pwSaving ? (
+                          <VoxelSpinner size={12} label="Updating..." />
+                        ) : (
+                          <>
+                            <KeyRound size={12} />
+                            {currentUser.hasPassword ? 'Update Password' : 'Save Backup Password'}
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Danger Zone — Delete Account */}
+                  <div
+                    className="glass-card"
+                    style={{
+                      padding: '14px',
+                      borderColor: 'rgba(244, 63, 94, 0.35)',
+                      background: 'rgba(42, 10, 22, 0.42)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#fda4af', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <AlertTriangle size={13} /> DANGER ZONE — DELETE ACCOUNT
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '3px' }}>
+                          Permanently delete your Explorer Passport, collected badges, XP history, reviews, and community posts.
+                        </div>
+                      </div>
+                      {!deleteExpanded && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteExpanded(true);
+                            setDeleteError(null);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '6px 11px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            color: '#fda4af',
+                            background: 'rgba(244, 63, 94, 0.16)',
+                            border: '1px solid rgba(251, 113, 133, 0.42)',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Trash2 size={12} /> Delete My Account
+                        </button>
+                      )}
+                    </div>
+
+                    {deleteExpanded && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setDeleteError(null);
+                          const cleaned = deleteConfirmUser.trim().toLowerCase().replace(/^@+/, '');
+                          if (cleaned !== currentUser.username.toLowerCase()) {
+                            setDeleteError(`Type "${currentUser.username}" exactly to confirm permanent deletion.`);
+                            return;
+                          }
+                          setDeletingAccount(true);
+                          try {
+                            await deleteMyAccount({
+                              confirmUsername: cleaned,
+                              password: currentUser.hasPassword ? deleteConfirmPw : undefined,
+                            });
+                            await onAccountDeleted?.();
+                          } catch (err) {
+                            setDeleteError(err instanceof Error ? err.message : 'Could not delete account.');
+                            setDeletingAccount(false);
+                          }
+                        }}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '9px',
+                          paddingTop: '8px',
+                          borderTop: '1px solid rgba(251, 113, 133, 0.22)',
+                        }}
+                      >
+                        <div style={{ fontSize: '11.5px', color: '#fecdd3', lineHeight: 1.45 }}>
+                          This action <strong>cannot be undone</strong>. Type your username{' '}
+                          <code style={{ padding: '1px 5px', background: 'rgba(15, 23, 42, 0.85)', color: '#fde047' }}>
+                            {currentUser.username}
+                          </code>{' '}
+                          {currentUser.hasPassword ? 'and enter your password ' : ''}
+                          to confirm:
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+                          <input
+                            type="text"
+                            value={deleteConfirmUser}
+                            onChange={(e) => setDeleteConfirmUser(e.target.value)}
+                            placeholder={`Type ${currentUser.username}`}
+                            required
+                            style={{
+                              padding: '8px 10px',
+                              background: 'rgba(8, 14, 30, 0.9)',
+                              border: '1px solid rgba(251, 113, 133, 0.4)',
+                              color: '#f8fafc',
+                              fontSize: '12px',
+                            }}
+                          />
+                          {currentUser.hasPassword && (
+                            <input
+                              type="password"
+                              value={deleteConfirmPw}
+                              onChange={(e) => setDeleteConfirmPw(e.target.value)}
+                              placeholder="Enter current password"
+                              autoComplete="current-password"
+                              required
+                              style={{
+                                padding: '8px 10px',
+                                background: 'rgba(8, 14, 30, 0.9)',
+                                border: '1px solid rgba(251, 113, 133, 0.4)',
+                                color: '#f8fafc',
+                                fontSize: '12px',
+                              }}
+                            />
+                          )}
+                        </div>
+
+                        {deleteError && <div style={{ fontSize: '11.5px', color: '#fda4af' }}>{deleteError}</div>}
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                          <button
+                            type="button"
+                            disabled={deletingAccount}
+                            onClick={() => {
+                              setDeleteExpanded(false);
+                              setDeleteConfirmUser('');
+                              setDeleteConfirmPw('');
+                              setDeleteError(null);
+                            }}
+                            style={{
+                              padding: '7px 12px',
+                              fontSize: '11.5px',
+                              color: '#cbd5e1',
+                              background: 'rgba(15, 23, 42, 0.8)',
+                              border: '1px solid rgba(148, 197, 255, 0.18)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={
+                              deletingAccount ||
+                              deleteConfirmUser.trim().toLowerCase().replace(/^@+/, '') !==
+                                currentUser.username.toLowerCase()
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '7px 14px',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              color: '#fff',
+                              background: '#e11d48',
+                              border: '1px solid rgba(253, 164, 175, 0.55)',
+                              opacity:
+                                deleteConfirmUser.trim().toLowerCase().replace(/^@+/, '') !==
+                                currentUser.username.toLowerCase()
+                                  ? 0.45
+                                  : 1,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {deletingAccount ? (
+                              <VoxelSpinner size={12} label="Deleting..." />
+                            ) : (
+                              <>
+                                <Trash2 size={12} /> Permanently Delete Account
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </form>
                     )}
                   </div>
                 </div>

@@ -1,0 +1,20 @@
+{
+  "name": "Voxel Globe: World Explorer",
+  "short_name": "Voxel Globe",
+  "description": "Explore an interactive 3D voxel Earth across 235 countries, collect 3D landmark badges, play geo-quizzes, track the live ISS, and join country G/ communities.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050912",
+  "theme_color": "#060a14",
+  "categories": ["education", "games", "travel", "social"],
+  "icons": [
+    {
+      "src": "/voxel-globe-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
