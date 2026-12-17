@@ -26,6 +26,15 @@
     }
 }
 
+www.voxelglobe.com {
+    redir https://voxelglobe.com{uri} permanent
+}
+
+voxelglobe.com {
+    import voxelglobe_app
+}
+
+# Keep legacy voxelglobe.tech active seamlessly during DNS cutover
 www.voxelglobe.tech {
     redir https://voxelglobe.tech{uri} permanent
 }

@@ -1131,15 +1131,19 @@ export const App: React.FC = () => {
           <div className="globe-boot-emblem">
             <div className="globe-boot-ring" />
             <div className="globe-boot-cube">
-              <svg width="56" height="56" viewBox="0 0 64 64" shapeRendering="crispEdges" aria-hidden="true">
-                <rect x="10" y="10" width="44" height="44" fill="#0c4a6e" stroke="#38bdf8" strokeWidth="3" />
-                <rect x="16" y="16" width="14" height="10" fill="#22c55e" />
-                <rect x="20" y="26" width="12" height="10" fill="#4ade80" />
-                <rect x="34" y="20" width="14" height="14" fill="#22c55e" />
-                <rect x="36" y="34" width="10" height="12" fill="#f59e0b" />
-                <rect x="16" y="40" width="12" height="8" fill="#86efac" />
-                <rect x="14" y="12" width="36" height="4" fill="#e0f2fe" opacity="0.7" />
-              </svg>
+              <img
+                src="/voxel-globe-logo.png"
+                alt="Voxel Globe"
+                width={68}
+                height={68}
+                draggable={false}
+                style={{
+                  width: '68px',
+                  height: '68px',
+                  objectFit: 'contain',
+                  filter: 'drop-shadow(0 0 14px rgba(56, 189, 248, 0.55))',
+                }}
+              />
             </div>
           </div>
           <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '6px' }}>

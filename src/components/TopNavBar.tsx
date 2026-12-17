@@ -336,9 +336,10 @@ const TOP_NAV_STYLES = `
     height: 28px;
     flex-shrink: 0;
   }
+  .top-nav.tnb-bar .brand-cube img,
   .top-nav.tnb-bar .brand-cube svg {
-    width: 18px;
-    height: 18px;
+    width: 28px;
+    height: 28px;
   }
   .top-nav.tnb-bar .brand-title {
     font-size: 9.5px;
@@ -441,9 +442,10 @@ const TOP_NAV_STYLES = `
     width: 26px;
     height: 26px;
   }
+  .top-nav.tnb-bar .brand-cube img,
   .top-nav.tnb-bar .brand-cube svg {
-    width: 16px;
-    height: 16px;
+    width: 26px;
+    height: 26px;
   }
   .top-nav.tnb-bar .nav-link-btn {
     width: 26px;
@@ -846,22 +848,20 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           title="Voxel Globe: back to World View"
         >
           <div className="brand-cube">
-            <svg
+            <img
               className="voxel-logo-float"
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-            >
-              {/* Isometric 3D Voxel Earth Cube */}
-              <polygon points="12,2 21,7 12,12 3,7" fill="#4ade80" stroke="#020612" strokeWidth="1.2" />
-              <polygon points="12,4 16,6.2 12,8.4 8,6.2" fill="#86efac" />
-              <polygon points="3,7 12,12 12,22 3,17" fill="#0284c7" stroke="#020612" strokeWidth="1.2" />
-              <polygon points="5,10 10,12.8 10,15.5 5,12.7" fill="#38bdf8" />
-              <polygon points="21,7 12,12 12,22 21,17" fill="#0f766e" stroke="#020612" strokeWidth="1.2" />
-              <polygon points="14,13 19,10.2 19,13.2 14,16" fill="#fbbf24" />
-            </svg>
+              src="/voxel-globe-logo.png"
+              alt="Voxel Globe"
+              width={40}
+              height={40}
+              draggable={false}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                filter: 'drop-shadow(0 0 8px rgba(56, 189, 248, 0.45))',
+              }}
+            />
           </div>
           <div style={{ textAlign: 'left', minWidth: 0 }}>
             <div className="brand-title">VOXEL GLOBE</div>

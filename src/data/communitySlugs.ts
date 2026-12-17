@@ -177,7 +177,7 @@ export function buildCommunityShareUrl(countryId: string, postId?: string): stri
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://voxelglobe.tech';
+      : 'https://voxelglobe.com';
   return `${origin}${buildCommunityPath(countryId, postId)}`;
 }
 

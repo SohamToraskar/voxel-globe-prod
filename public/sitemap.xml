@@ -1,52 +1,52 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://voxelglobe.tech/</loc>
+    <loc>https://voxelglobe.com/</loc>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/world</loc>
+    <loc>https://voxelglobe.com/g/world</loc>
     <changefreq>hourly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/india</loc>
+    <loc>https://voxelglobe.com/g/india</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/japan</loc>
+    <loc>https://voxelglobe.com/g/japan</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/france</loc>
+    <loc>https://voxelglobe.com/g/france</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/italy</loc>
+    <loc>https://voxelglobe.com/g/italy</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/unitedstates</loc>
+    <loc>https://voxelglobe.com/g/unitedstates</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/g/peru</loc>
+    <loc>https://voxelglobe.com/g/peru</loc>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/privacy-policy</loc>
+    <loc>https://voxelglobe.com/privacy-policy</loc>
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
-    <loc>https://voxelglobe.tech/terms-of-service</loc>
+    <loc>https://voxelglobe.com/terms-of-service</loc>
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
   </url>

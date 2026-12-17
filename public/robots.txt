@@ -4,4 +4,4 @@ Disallow: /api/
 Disallow: /dashboard
 Disallow: /dashaboard
 
-Sitemap: https://voxelglobe.tech/sitemap.xml
+Sitemap: https://voxelglobe.com/sitemap.xml

@@ -121,9 +121,9 @@ export function checkContentModeration(
       }
     }
 
-    // 4. External URL limits (voxelglobe.tech links are always welcome)
+    // 4. External URL limits (voxelglobe.com / voxelglobe.tech links are always welcome)
     const urls = raw.match(/https?:\/\/[^\s]+/gi) ?? [];
-    const externalUrls = urls.filter((u) => !/^https?:\/\/(?:www\.)?voxelglobe\.tech(?:\/|$)/i.test(u));
+    const externalUrls = urls.filter((u) => !/^https?:\/\/(?:www\.)?voxelglobe\.(?:com|tech)(?:\/|$)/i.test(u));
     if (opts?.allowLinks === false && externalUrls.length > 0) {
       return {
         allowed: false,

@@ -280,7 +280,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {user ? 'Explorer Passport' : 'Voxel Globe Account'}
               </h2>
               <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
-                {user ? `@${user.username} • Cloud synced to voxelglobe.tech` : 'Sync badges, quests, quizzes & join the global leaderboard'}
+                {user ? `@${user.username} • Cloud synced to voxelglobe.com` : 'Sync badges, quests, quizzes & join the global leaderboard'}
               </div>
             </div>
           </div>

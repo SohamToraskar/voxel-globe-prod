@@ -62,7 +62,7 @@ echo "==> Created release commit & tag v${NEW_VER}"
 if [[ "$AUTO_PUSH" == true ]]; then
   echo "==> Pushing main and tag v${NEW_VER} to origin..."
   git push --follow-tags origin main
-  echo "==> Pushed! GitHub Actions will deploy v${NEW_VER} to https://voxelglobe.tech."
+  echo "==> Pushed! GitHub Actions will deploy v${NEW_VER} to https://voxelglobe.com."
 else
-  echo "Run: git push --follow-tags origin main   (to deploy v${NEW_VER} to https://voxelglobe.tech)"
+  echo "Run: git push --follow-tags origin main   (to deploy v${NEW_VER} to https://voxelglobe.com)"
 fi
