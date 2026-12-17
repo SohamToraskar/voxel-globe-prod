@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Voxel Globe** (`voxelglobe.tech`) are documented here.
+All notable changes to **Voxel Globe** (`voxelglobe.com`) are documented here.
 This project follows [Semantic Versioning](https://semver.org/):
 - **Patch (`v1.0.x`)**: Small fixes, styling tweaks, copy updates
 - **Minor (`v1.x.0`)**: New features, landmarks, quests, or backend capabilities

@@ -34,13 +34,9 @@ voxelglobe.com {
     import voxelglobe_app
 }
 
-# Keep legacy voxelglobe.tech active seamlessly during DNS cutover
-www.voxelglobe.tech {
-    redir https://voxelglobe.tech{uri} permanent
-}
-
-voxelglobe.tech {
-    import voxelglobe_app
+# Legacy domain: permanently redirect everything to the canonical .com domain
+www.voxelglobe.tech, voxelglobe.tech {
+    redir https://voxelglobe.com{uri} permanent
 }
 
 # Fallback for direct IP access (http://179.67.213.22) while DNS propagates
