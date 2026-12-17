@@ -25,6 +25,20 @@ export default defineConfig({
     __APP_COMMIT__: JSON.stringify(gitCommit),
     __BUILD_DATE__: JSON.stringify(buildDate),
   },
+  build: {
+    chunkSizeWarningLimit: 3000,
+    rollupOptions: {
+      output: {
+        // Stable vendor chunks: returning visitors keep these cached across app deploys
+        manualChunks(id) {
+          if (id.includes('node_modules/three')) return 'vendor-three';
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'vendor-react';
+          if (id.includes('node_modules/topojson') || id.includes('node_modules/world-atlas')) return 'vendor-geo';
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: true,

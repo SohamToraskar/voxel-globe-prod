@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Award, Gauge, Grid, MessageSquare, Moon, RotateCw, Satellite, ShieldAlert, Sparkles, Sun, Zap } from 'lucide-react';
 import { VoxelGlobeEngine } from './engine/VoxelGlobeEngine';
+import { ensureMonumentModels } from './engine/voxelModels';
 import { playSfx } from './engine/sfx';
 import type { QuizDifficulty, QuizGameId } from './engine/quizStore';
 import { getQuizState, hydrateQuizState, useQuizState } from './engine/quizStore';
@@ -852,6 +853,24 @@ export const App: React.FC = () => {
     const fallback = window.setTimeout(() => setGlobeReady(true), 1600);
     return () => window.clearTimeout(fallback);
   }, []);
+
+  // Preload the heavy landmark voxel-model chunk right after the globe is visible (never blocks first paint)
+  useEffect(() => {
+    if (!globeReady) return;
+    const run = () => {
+      ensureMonumentModels().catch(() => {});
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(run, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(run, 400);
+    return () => window.clearTimeout(t);
+  }, [globeReady]);
 
   useEffect(() => {
     if (!globeReady) return;

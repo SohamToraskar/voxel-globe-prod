@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { VoxelModelResult, buildVoxelMonument } from './voxelModels';
+import {
+  VoxelModelResult,
+  areMonumentModelsLoaded,
+  buildVoxelMonument,
+  ensureMonumentModels,
+} from './voxelModels';
 
 export interface PreviewOptions {
   interactive?: boolean;
@@ -125,6 +130,10 @@ export class MonumentPreviewEngine {
     this.animate();
   }
 
+  /** Fires with the real voxel count if the model had to wait for the lazy landmark chunk. */
+  public onCountReady?: (count: number) => void;
+  private pendingModelType: string | null = null;
+
   public setMonument(
     modelType: string,
     builder: (type: string) => VoxelModelResult = buildVoxelMonument
@@ -132,6 +141,20 @@ export class MonumentPreviewEngine {
     while (this.modelWrapper.children.length > 0) {
       this.modelWrapper.remove(this.modelWrapper.children[0]);
     }
+
+    if (!areMonumentModelsLoaded()) {
+      this.pendingModelType = modelType;
+      ensureMonumentModels()
+        .then(() => {
+          if (this.disposed || this.pendingModelType !== modelType) return;
+          this.pendingModelType = null;
+          const count = this.setMonument(modelType, builder);
+          this.onCountReady?.(count);
+        })
+        .catch(() => {});
+      return 0;
+    }
+    this.pendingModelType = null;
     const built = builder(modelType);
     this.currentModel = built;
 

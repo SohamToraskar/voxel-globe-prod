@@ -89,6 +89,7 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
       autoRotate: true,
       showGridFloor: false,
     });
+    engine.onCountReady = (n) => setVoxelCount(n);
     previewEngineRef.current = engine;
     return () => {
       engine.dispose();

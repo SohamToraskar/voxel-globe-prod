@@ -9,7 +9,9 @@ import { MONUMENTS, getMonumentsForCountry } from '../data/monuments';
 import { GlobeSettings, GlobeTelemetry, GraphicsQuality, HoveredCountryInfo, ISSTelemetry, MonumentData, ProjectedPin } from '../types/globe';
 import {
   VoxelSpaceStationResult,
+  areMonumentModelsLoaded,
   buildVoxelMonument,
+  ensureMonumentModels,
   createVoxelCloud,
   createVoxelShip,
   createVoxelSpaceStation,
@@ -1764,6 +1766,18 @@ export class VoxelGlobeEngine {
     this.clearSpawnedMonuments();
     const list = getMonumentsForCountry(countryId);
     if (!list.length) return;
+
+    // Heavy landmark model registry loads on demand (preloaded after first paint); retry once ready
+    if (!areMonumentModelsLoaded()) {
+      ensureMonumentModels()
+        .then(() => {
+          if (!this.disposed && this.selectedCountryId === countryId) {
+            this.spawnMonumentsForCountry(countryId);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
 
     const now = this.clock.getElapsedTime();
     const n = list.length;

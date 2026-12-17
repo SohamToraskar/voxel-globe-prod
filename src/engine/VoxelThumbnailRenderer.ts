@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { buildVoxelMonument, VoxelModelResult } from './voxelModels';
+import {
+  areMonumentModelsLoaded,
+  buildVoxelMonument,
+  ensureMonumentModels,
+  VoxelModelResult,
+} from './voxelModels';
 
 type ThumbnailCallback = (dataUrl: string) => void;
 
@@ -146,6 +151,14 @@ class VoxelThumbnailRenderer {
   private processBatch = () => {
     this.rafId = null;
     if (this.queue.length === 0) return;
+
+    // Wait for the lazy landmark model chunk, then resume the thumbnail queue
+    if (!areMonumentModelsLoaded()) {
+      ensureMonumentModels()
+        .then(() => this.scheduleProcessing())
+        .catch(() => {});
+      return;
+    }
 
     if (!this.ensureRenderer()) {
       this.queue.length = 0;

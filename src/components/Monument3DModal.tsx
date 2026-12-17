@@ -53,6 +53,7 @@ export const Monument3DModal: React.FC<Monument3DModalProps> = ({
       showGridFloor: true,
     });
     engineRef.current = engine;
+    engine.onCountReady = (n) => setVoxelCount(n);
     const count = engine.setMonument(monument.modelType);
     setVoxelCount(count);
     setAutoRotate(true);
