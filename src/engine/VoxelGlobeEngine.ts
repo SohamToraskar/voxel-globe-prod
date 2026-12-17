@@ -1762,6 +1762,62 @@ export class VoxelGlobeEngine {
     }
   }
 
+  /**
+   * Screen-space proximity pick for spawned landmarks. Measures the distance from the click to the
+   * on-screen segment between each landmark's base and crown (front-facing ones only) and returns the
+   * nearest within a size-aware tolerance.
+   */
+  private pickMonumentNearScreenPoint(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    extraPx = 0
+  ): string | null {
+    const base = new THREE.Vector3();
+    const crown = new THREE.Vector3();
+    const toCam = new THREE.Vector3();
+    let bestId: string | null = null;
+    let bestDist = Infinity;
+
+    for (const sm of this.spawnedMonuments) {
+      base.copy(sm.anchorPos);
+      crown.copy(sm.pinPos);
+      this.monumentsGroup.localToWorld(base);
+      this.monumentsGroup.localToWorld(crown);
+
+      // Skip landmarks on the far side of the globe
+      toCam.copy(this.camera.position).sub(base).normalize();
+      if (base.clone().normalize().dot(toCam) < 0.08) continue;
+
+      const b = base.clone().project(this.camera);
+      const c = crown.clone().project(this.camera);
+      if (b.z > 1 || c.z > 1) continue;
+
+      const bx = (b.x * 0.5 + 0.5) * rect.width + rect.left;
+      const by = (-b.y * 0.5 + 0.5) * rect.height + rect.top;
+      const cx = (c.x * 0.5 + 0.5) * rect.width + rect.left;
+      const cy = (-c.y * 0.5 + 0.5) * rect.height + rect.top;
+
+      // Distance from click to the base→crown segment
+      const dx = cx - bx;
+      const dy = cy - by;
+      const lenSq = dx * dx + dy * dy;
+      let t = lenSq > 0 ? ((clientX - bx) * dx + (clientY - by) * dy) / lenSq : 0;
+      t = Math.max(0, Math.min(1, t));
+      const px = bx + t * dx;
+      const py = by + t * dy;
+      const dist = Math.hypot(clientX - px, clientY - py);
+
+      // Tight, zoom-independent tolerance: only forgive near-misses beside the model (never empty terrain)
+      const tolerance = Math.min(34, Math.max(18, Math.sqrt(lenSq) * 0.12 + 14)) + extraPx;
+      if (dist <= tolerance && dist < bestDist) {
+        bestDist = dist;
+        bestId = sm.data.id;
+      }
+    }
+    return bestId;
+  }
+
   private spawnMonumentsForCountry(countryId: string) {
     this.clearSpawnedMonuments();
     const list = getMonumentsForCountry(countryId);
@@ -2520,6 +2576,19 @@ export class VoxelGlobeEngine {
             this.callbacks.onSelectMonument(obj.userData.monumentId);
             return;
           }
+        }
+
+        // 1b. Forgiving screen-space pick: tiny voxel models have gaps, so a click that lands just
+        // beside / between blocks must still select the landmark instead of the country underneath.
+        const nearId = this.pickMonumentNearScreenPoint(
+          e.clientX,
+          e.clientY,
+          rect,
+          e.pointerType === 'touch' ? 14 : 0
+        );
+        if (nearId) {
+          this.callbacks.onSelectMonument(nearId);
+          return;
         }
       }
 
