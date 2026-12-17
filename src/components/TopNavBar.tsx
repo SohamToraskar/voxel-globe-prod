@@ -181,6 +181,37 @@ const TOP_NAV_STYLES = `
   background: rgba(14, 165, 233, 0.22);
 }
 
+.tnb-bell-btn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+/* Trim the top bar on mid-size desktops so every control stays visible */
+@media (max-width: 1560px) and (min-width: 1081px) {
+  .tnb-utils .tnb-icon-btn:nth-child(3) {
+    display: none;
+  }
+  .top-nav.tnb-bar .tracker-label {
+    display: none;
+  }
+  .top-nav.tnb-bar .brand-sub {
+    display: none;
+  }
+  .top-nav.tnb-bar .search-wrapper {
+    max-width: 170px;
+    min-width: 110px;
+  }
+  .top-nav.tnb-bar .nav-link-btn {
+    padding: 7px 8px;
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .top-nav.tnb-bar .nav-links {
+    gap: 3px;
+  }
+}
+
 .tnb-account-avatar {
   width: 20px;
   height: 20px;
@@ -355,11 +386,24 @@ const TOP_NAV_STYLES = `
     padding: 2px;
   }
   .top-nav.tnb-bar .nav-link-btn {
-    width: 29px;
+    width: 27px;
     height: 29px;
     padding: 0;
     justify-content: center;
     gap: 0;
+  }
+  .tnb-bell-btn {
+    width: 30px !important;
+    height: 30px !important;
+  }
+  /* Notification dropdown becomes a full-width sheet under the top bar on phones */
+  .tnb-bell-panel {
+    position: fixed !important;
+    top: 64px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-height: calc(100dvh - 140px) !important;
   }
   .top-nav.tnb-bar .nav-link-btn .nav-text {
     display: none;
@@ -424,12 +468,18 @@ const TOP_NAV_STYLES = `
 }
 
 @media (max-width: 440px) {
+  /* Logo-only brand on phones frees room so Sign In is never pushed off-screen */
   .top-nav.tnb-bar .brand-title {
-    font-size: 9px;
-    max-width: 46px;
-    white-space: normal;
-    word-spacing: 100vw;
-    line-height: 1.05;
+    display: none;
+  }
+  .top-nav.tnb-bar .brand-block {
+    gap: 0;
+  }
+  .top-nav.tnb-bar .nav-link-btn {
+    width: 26px;
+  }
+  .top-nav.tnb-bar .top-right-controls {
+    gap: 4px;
   }
 }
 
@@ -454,6 +504,10 @@ const TOP_NAV_STYLES = `
   .tnb-mobile-search-btn {
     width: 28px;
     height: 28px;
+  }
+  .tnb-bell-btn {
+    width: 28px !important;
+    height: 28px !important;
   }
   .top-nav.tnb-bar .tracker-badge {
     height: 28px;

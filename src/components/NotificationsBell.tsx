@@ -113,12 +113,11 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({
       <button
         type="button"
         onClick={handleToggle}
+        className="tnb-bell-btn"
         title={unreadCount > 0 ? `${unreadCount} unread notification(s)` : 'Notifications'}
         aria-label="Notifications"
         style={{
           position: 'relative',
-          width: '34px',
-          height: '34px',
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -162,7 +161,7 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({
 
       {open && (
         <div
-          className="glass-panel-strong vg-fade-scale"
+          className="glass-panel-strong vg-fade-scale tnb-bell-panel"
           style={{
             position: 'absolute',
             top: 'calc(100% + 8px)',

@@ -158,6 +158,7 @@ export const App: React.FC = () => {
   const engineRef = useRef<VoxelGlobeEngine | null>(null);
   const graphicsQualityRef = useRef<GraphicsQuality>('balanced');
   const isMobile = useMediaQuery('(max-width: 767px)');
+  const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1100px)');
   const isSmallPhone = useMediaQuery('(max-width: 639px)');
 
   const worldGeo = useMemo(() => getWorldGeographyData(), []);
@@ -1133,6 +1134,8 @@ export const App: React.FC = () => {
   return (
     <div
       className="app-root"
+      data-country-open={selectedCountry ? 'true' : 'false'}
+      data-monument-open={selectedMonument ? 'true' : 'false'}
       style={{
         height: '100dvh',
         width: '100vw',
@@ -1538,6 +1541,7 @@ export const App: React.FC = () => {
             !issPanelOpen &&
             activeTab === 'explore' &&
             !quizGame &&
+            !isTablet &&
             !rightCommunityDismissed
           }
           user={user}
@@ -1562,11 +1566,15 @@ export const App: React.FC = () => {
         !issPanelOpen &&
         activeTab === 'explore' &&
         !quizGame &&
-        rightCommunityDismissed && (
+        (rightCommunityDismissed || isTablet) && (
           <button
             type="button"
             className="glass-panel"
-            onClick={() => setRightCommunityDismissed(false)}
+            onClick={() =>
+              isTablet
+                ? handleOpenCountryCommunity(selectedCountry.id)
+                : setRightCommunityDismissed(false)
+            }
             style={{
               position: 'fixed',
               top: '96px',

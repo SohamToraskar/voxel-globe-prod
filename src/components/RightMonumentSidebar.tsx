@@ -101,7 +101,7 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
   useEffect(() => {
     stopAudio();
     setMobileCollapsed(false);
-    setReviewsPaneMode('split');
+    setReviewsPaneMode(isMobile ? 'collapsed' : 'split');
     if (monument && previewEngineRef.current) {
       const count = previewEngineRef.current.setMonument(monument.modelType, buildVoxelMonument);
       setVoxelCount(count);
@@ -146,9 +146,10 @@ export const RightMonumentSidebar: React.FC<RightMonumentSidebarProps> = ({
         top: 'auto',
         left: '10px',
         right: '10px',
-        bottom: isMobileMiniBar ? '60px' : '10px',
+        bottom: isMobileMiniBar ? '60px' : '66px',
         width: 'auto',
-        maxHeight: isMobileMiniBar ? '78px' : '62dvh',
+        // Keep the sheet above the bottom dock and below the top bar so nothing is covered
+        maxHeight: isMobileMiniBar ? '78px' : 'min(62dvh, calc(100dvh - 150px))',
         zIndex: isMobileMiniBar ? 25 : 29,
         display: 'flex',
         flexDirection: 'column',
