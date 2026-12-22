@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -182,16 +182,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }, 3800);
   }, []);
 
+  // The parent passes inline callbacks that change identity on every render (and App re-renders
+  // at animation-frame rate because of the globe). Keep them in a ref so the data loaders below
+  // stay referentially stable; otherwise every render re-triggers the fetch effects (request flood,
+  // HTTP 429 "too many requests" and a flickering dashboard).
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
+
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
       const status = (err as { status?: number })?.status;
       if (status === 404 || status === 401 || status === 403) {
-        onUnauthorized();
+        onUnauthorizedRef.current();
         return;
       }
       showToast('err', err instanceof Error ? err.message : fallback);
     },
-    [onUnauthorized, showToast]
+    [showToast]
   );
 
   const loadOverview = useCallback(async () => {

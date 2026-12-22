@@ -831,7 +831,8 @@ export const App: React.FC = () => {
         onSelectMonument: (mId) => {
           if (!quizActiveRef.current) handleSelectMonument(mId);
         },
-        onPinsUpdate: (pins) => setProjectedPins(pins),
+        onPinsUpdate: (pins) =>
+          setProjectedPins((prev) => (prev.length === 0 && pins.length === 0 ? prev : pins)),
         onISSUpdate: (telemetry) => setIssTelemetry(telemetry),
         onSelectISS: () => {
           if (!quizActiveRef.current) handleFocusISS();
