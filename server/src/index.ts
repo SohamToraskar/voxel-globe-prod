@@ -24,6 +24,7 @@ import {
   verifyPassword,
 } from './auth.js';
 import { createAdminRouter } from './adminRoutes.js';
+import { getPublicAppUrl, sendPasswordResetEmail, sendWelcomeEmail } from './email.js';
 import {
   ALLOWED_REPORT_REASONS,
   AUTO_REMOVE_DOWNVOTE_THRESHOLD,
@@ -773,6 +774,8 @@ app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Resp
 
     // 1. Check existing account by Google ID
     let userId: string | null = null;
+    let isNewGoogleUser = false;
+    let newGoogleUsername = '';
     const byGoogle = await pool.query<{ id: string }>(
       `SELECT id FROM users WHERE google_id = $1 LIMIT 1`,
       [googleId]
@@ -813,6 +816,8 @@ app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Resp
           [username, displayName, email, googleId, avatarUrl, avatarColor, JSON.stringify(avatarConfig)]
         );
         userId = inserted.rows[0].id;
+        isNewGoogleUser = true;
+        newGoogleUsername = username;
       }
     }
 
@@ -831,6 +836,16 @@ app.get('/api/auth/google/callback', authLimiter, async (req: Request, res: Resp
 
     const { token, expiresAt } = await createSession(userId);
     setSessionCookie(req, res, token, expiresAt);
+
+    if (isNewGoogleUser) {
+      // Non-blocking welcome email (never delays sign-up)
+      void sendWelcomeEmail({
+        userId,
+        to: email,
+        displayName,
+        username: newGoogleUsername,
+      });
+    }
 
     res.redirect('/?auth=google_success');
   } catch (err) {
@@ -893,6 +908,14 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
 
     const { token, expiresAt } = await createSession(userId);
     setSessionCookie(req, res, token, expiresAt);
+
+    // Non-blocking welcome email (never delays sign-up)
+    void sendWelcomeEmail({
+      userId,
+      to: email,
+      displayName,
+      username,
+    });
 
     const payload = await loadUserProgressPayload(userId);
     res.status(201).json(payload);
@@ -976,6 +999,116 @@ app.post('/api/auth/logout-all', requireAuth, authLimiter, async (req: Request, 
   } catch (err) {
     console.error('logout-all error:', err);
     res.status(500).json({ error: 'Could not sign out of all devices.' });
+  }
+});
+
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 8,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many password reset requests. Please try again in a few minutes.' },
+});
+
+app.post('/api/auth/forgot-password', forgotPasswordLimiter, async (req: Request, res: Response) => {
+  const genericReply = {
+    ok: true,
+    message: 'If an account matches that email, we’ve sent a password reset link. Check your inbox (and spam folder).',
+  };
+  try {
+    const email = sanitizeEmail(req.body?.email);
+    if (!email) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const userRes = await pool.query<{
+      id: string;
+      display_name: string;
+      username: string;
+      email: string;
+      is_banned: boolean;
+    }>(
+      `SELECT id, display_name, username, email, is_banned FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+      [email]
+    );
+    const user = userRes.rows[0];
+    if (!user || user.is_banned) {
+      res.json(genericReply);
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresMinutes = 30;
+    const expiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
+
+    // Invalidate older unused tokens for this user
+    await pool.query(`DELETE FROM password_reset_tokens WHERE user_id = $1 AND used_at IS NULL`, [user.id]);
+    await pool.query(
+      `INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
+      [tokenHash, user.id, expiresAt]
+    );
+
+    const resetUrl = `${getPublicAppUrl()}/?reset_token=${encodeURIComponent(rawToken)}`;
+    const attemptKey = tokenHash.slice(0, 24);
+    void sendPasswordResetEmail({
+      attemptKey,
+      to: user.email,
+      displayName: user.display_name || user.username,
+      resetUrl,
+      expiresMinutes,
+    });
+
+    res.json(genericReply);
+  } catch (err) {
+    console.error('forgot-password error:', err);
+    res.json(genericReply);
+  }
+});
+
+app.post('/api/auth/reset-password', forgotPasswordLimiter, async (req: Request, res: Response) => {
+  try {
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ error: 'Invalid or expired password reset link.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const tokenRes = await pool.query<{
+      user_id: string;
+      expires_at: Date;
+      used_at: Date | null;
+    }>(
+      `SELECT user_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = $1 LIMIT 1`,
+      [tokenHash]
+    );
+    const row = tokenRes.rows[0];
+    if (!row || row.used_at || row.expires_at.getTime() < Date.now()) {
+      res.status(400).json({ error: 'This password reset link is invalid or has expired. Please request a new one.' });
+      return;
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    await pool.query(`UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, [row.user_id, nextHash]);
+    await pool.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE token_hash = $1`, [tokenHash]);
+    // Sign out all existing sessions after password reset
+    await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [row.user_id]);
+
+    res.json({
+      ok: true,
+      message: 'Your password has been updated! You can now sign in with your new password.',
+    });
+  } catch (err) {
+    console.error('reset-password error:', err);
+    res.status(500).json({ error: 'Could not reset password right now.' });
   }
 });
 

@@ -475,6 +475,18 @@ export async function initDatabase(): Promise<void> {
       WHERE dedupe_key IS NOT NULL;
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      used_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_expires
+      ON password_reset_tokens (user_id, expires_at DESC);
+  `);
+
   // Backfill G/ country_id, community_slug, title, and flair on pre-existing seeded posts
   for (const post of SEED_POSTS) {
     await pool.query(

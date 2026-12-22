@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { X, User, LogIn, UserPlus, LogOut, Cloud, Trophy, Award, Check, Sparkles } from 'lucide-react';
 import type { ExplorerUser } from '../types/globe';
 import {
+  confirmPasswordReset,
   fetchAuthProviders,
   GOOGLE_AUTH_URL,
   loginAccount,
   registerAccount,
+  requestPasswordReset,
   updateProfile,
   type AuthSessionResponse,
 } from '../api/client';
@@ -51,6 +53,7 @@ interface AuthModalProps {
   totalXp: number;
   syncing: boolean;
   initialNotice?: { kind: 'error' | 'success'; message: string } | null;
+  initialResetToken?: string | null;
   onAuthSuccess: (session: AuthSessionResponse) => void;
   onOpenMyProfile?: () => void;
   onLogout: () => Promise<void>;
@@ -63,19 +66,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   totalXp,
   syncing,
   initialNotice,
+  initialResetToken,
   onAuthSuccess,
   onOpenMyProfile,
   onLogout,
   onClose,
 }) => {
   const isSm = useMediaQuery('(max-width: 639px)');
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(
+    initialResetToken ? 'reset' : 'login'
+  );
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+
+  // Forgot / Reset password fields
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   // Register fields
   const [username, setUsername] = useState('');
@@ -98,6 +109,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [successBanner, setSuccessBanner] = useState<string | null>(
     initialNotice?.kind === 'success' ? initialNotice.message : null
   );
+
+  useEffect(() => {
+    if (initialResetToken) {
+      setMode('reset');
+      setError(null);
+    }
+  }, [initialResetToken]);
 
   useEffect(() => {
     if (initialNotice?.kind === 'error') {
@@ -139,6 +157,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessBanner(null);
     setBusy(true);
     try {
       const res = await loginAccount(identifier, loginPassword);
@@ -146,6 +165,54 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessBanner(null);
+    setBusy(true);
+    try {
+      const res = await requestPasswordReset(forgotEmail.trim());
+      setSuccessBanner(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset email.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessBanner(null);
+    if (!initialResetToken) {
+      setError('Missing reset token. Please request a fresh password reset link.');
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setError('New password must be at least 8 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await confirmPasswordReset({
+        token: initialResetToken,
+        newPassword: resetNewPassword,
+      });
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setSuccessBanner(res.message);
+      setMode('login');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reset password.');
     } finally {
       setBusy(false);
     }
@@ -677,7 +744,132 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
               </div>
 
-              {mode === 'login' ? (
+              {mode === 'forgot' ? (
+                <form onSubmit={handleForgotPassword} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                    Enter your account email and we’ll send you a one-time link to reset your password (expires in 30 minutes).
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Account Email</label>
+                    <input
+                      type="email"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      autoComplete="email"
+                      required
+                      style={inputStyle}
+                    />
+                  </div>
+                  {error && (
+                    <div
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        background: 'rgba(244, 63, 94, 0.15)',
+                        border: '1px solid rgba(244, 63, 94, 0.4)',
+                        color: '#fda4af',
+                        fontSize: '12px',
+                      }}
+                    >
+                      {error}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      background: 'linear-gradient(135deg, #0284c7, #6366f1)',
+                      color: '#fff',
+                      fontWeight: 600,
+                      fontSize: '13px',
+                      opacity: busy ? 0.7 : 1,
+                    }}
+                  >
+                    {busy ? 'Sending link...' : 'Send Reset Link'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setError(null);
+                    }}
+                    style={{
+                      fontSize: '12px',
+                      color: '#7dd3fc',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: '4px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ← Back to Sign In
+                  </button>
+                </form>
+              ) : mode === 'reset' ? (
+                <form onSubmit={handleResetPassword} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                    Choose a new password (8+ characters) for your Explorer Passport.
+                  </div>
+                  <div>
+                    <label style={labelStyle}>New Password</label>
+                    <input
+                      type="password"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="At least 8 characters"
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Confirm New Password</label>
+                    <input
+                      type="password"
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      placeholder="Repeat new password"
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      style={inputStyle}
+                    />
+                  </div>
+                  {error && (
+                    <div
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        background: 'rgba(244, 63, 94, 0.15)',
+                        border: '1px solid rgba(244, 63, 94, 0.4)',
+                        color: '#fda4af',
+                        fontSize: '12px',
+                      }}
+                    >
+                      {error}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      background: 'linear-gradient(135deg, #0284c7, #6366f1)',
+                      color: '#fff',
+                      fontWeight: 600,
+                      fontSize: '13px',
+                      opacity: busy ? 0.7 : 1,
+                    }}
+                  >
+                    {busy ? 'Updating password...' : 'Save New Password'}
+                  </button>
+                </form>
+              ) : mode === 'login' ? (
                 <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div>
                     <label style={labelStyle}>Username or Email</label>
@@ -692,7 +884,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={labelStyle}>Password</label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ ...labelStyle, marginBottom: 0 }}>Password</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('forgot');
+                          setForgotEmail(identifier.includes('@') ? identifier : '');
+                          setError(null);
+                          setSuccessBanner(null);
+                        }}
+                        style={{
+                          fontSize: '11.5px',
+                          color: '#7dd3fc',
+                          background: 'transparent',
+                          border: 'none',
+                          padding: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
                     <input
                       type="password"
                       value={loginPassword}

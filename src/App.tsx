@@ -312,6 +312,7 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<ExplorerUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authNotice, setAuthNotice] = useState<{ kind: 'error' | 'success'; message: string } | null>(null);
+  const [resetToken, setResetToken] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const hydratedServerRef = useRef(false);
 
@@ -430,13 +431,21 @@ export const App: React.FC = () => {
     const params = new URLSearchParams(window.location.search);
     const authStatus = params.get('auth');
     const authError = params.get('auth_error');
+    const urlResetToken = params.get('reset_token');
 
-    if (authStatus || authError) {
+    if (authStatus || authError || urlResetToken) {
       params.delete('auth');
       params.delete('auth_error');
+      params.delete('reset_token');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
+    }
+
+    if (urlResetToken) {
+      setResetToken(urlResetToken);
+      setAuthNotice(null);
+      setAuthModalOpen(true);
     }
 
     const applyLocationRoute = (isPopState: boolean) => {
@@ -1988,14 +1997,17 @@ export const App: React.FC = () => {
           totalXp={totalXp}
           syncing={syncing}
           initialNotice={authNotice}
+          initialResetToken={resetToken}
           onAuthSuccess={(session) => {
             setAuthModalOpen(false);
+            setResetToken(null);
             void handleAuthSuccess(session);
           }}
           onLogout={handleLogout}
           onClose={() => {
             setAuthModalOpen(false);
             setAuthNotice(null);
+            setResetToken(null);
           }}
         />
       )}

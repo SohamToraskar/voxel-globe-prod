@@ -107,6 +107,23 @@ export function logoutAllDevices(): Promise<{ ok: boolean }> {
   return apiFetch<{ ok: boolean }>('/api/auth/logout-all', { method: 'POST' });
 }
 
+export function requestPasswordReset(email: string): Promise<{ ok: boolean; message: string }> {
+  return apiFetch<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function confirmPasswordReset(input: {
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return apiFetch<{ ok: boolean; message: string }>('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export function updateAccountPassword(input: {
   currentPassword?: string;
   newPassword: string;
